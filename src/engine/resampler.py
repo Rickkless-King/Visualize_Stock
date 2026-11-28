@@ -62,6 +62,9 @@ def get_period_key(date_str: str, timeframe: str) -> str:
     if timeframe == "1D":
         return date_str
 
+    # 🌱 Step 1.3 熟面孔微改提示 A（到 Step 1.3 时再改，现在不用动！）：
+    # 1) 在文件顶部 SUPPORTED_TIMEFRAMES 元组里多加一个 "1Q"；
+    # 2) 如果 timeframe == "1Q"，用 quarter = (dt.month - 1) // 3 + 1 算出第几季度，返回 f"{dt.year}-Q{quarter}"
     if timeframe == "1W":
         monday = dt - timedelta(days=dt.weekday())
         return monday.strftime("%Y-%m-%d")
@@ -86,6 +89,11 @@ def aggregate_ohlcv_group(group_bars: list[BarDict]) -> BarDict:
     if not group_bars:
         raise ValueError("group_bars 不能为空列表")
 
+    # 🌱 Step 1.3 熟面孔微改提示 B（到 Step 1.3 时再加，让网页点击周K能展开底层日线核对表！）：
+    # 在下面返回的字典里多加这 3 行键值对即可：
+    #     "bar_count": len(group_bars),
+    #     "source_days": [bar["time"] for bar in group_bars],
+    #     "source_bars": [dict(bar) for bar in group_bars],
     return {
         "time": group_bars[-1]["time"],
         "open": group_bars[0]["open"],

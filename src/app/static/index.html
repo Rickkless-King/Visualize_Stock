@@ -1,0 +1,315 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Visualize_Stock · Stage 01 真数据多周期与合成溯源工作台</title>
+  <style>
+    :root {
+      --bg: #090d16;
+      --panel: #111827;
+      --panel-2: #1a2438;
+      --border: #26344d;
+      --text: #e5e7eb;
+      --muted: #94a3b8;
+      --accent: #3b82f6;
+      --up: #10b981;
+      --down: #ef4444;
+      --cyan: #22d3ee;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      font-size: 13px;
+    }
+    header {
+      height: 46px;
+      background: #0c1220;
+      border-bottom: 1px solid var(--border);
+      padding: 0 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-shrink: 0;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; }
+    .stage-pill {
+      font-size: 11px; padding: 2px 8px; border-radius: 99px;
+      background: rgba(59, 130, 246, 0.18); border: 1px solid rgba(96, 165, 250, 0.4); color: #93c5fd;
+    }
+    .pipeline-strip {
+      font-size: 11.5px; color: #a5f3fc; font-family: ui-monospace, Consolas, monospace;
+      background: rgba(34, 211, 238, 0.08); border: 1px solid rgba(34, 211, 238, 0.28);
+      padding: 3px 10px; border-radius: 6px;
+    }
+    .toolbar {
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+      padding: 8px 14px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+      flex-shrink: 0;
+    }
+    button, select { font-family: inherit; font-size: 12.5px; color: var(--text); }
+    .btn {
+      background: var(--panel-2); border: 1px solid var(--border);
+      padding: 5px 11px; border-radius: 6px; cursor: pointer; transition: 0.15s;
+    }
+    .btn:hover { border-color: var(--accent); }
+    .btn.active { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+    .seg { display: inline-flex; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+    .seg button { border: none; border-radius: 0; background: var(--bg); }
+    .status-badge {
+      font-size: 12px; padding: 4px 10px; border-radius: 6px;
+      background: rgba(16, 185, 129, 0.12); border: 1px solid rgba(16, 185, 129, 0.35); color: #6ee7b7;
+    }
+
+    .main-area {
+      flex: 1; display: grid; grid-template-rows: 1fr 205px; min-height: 0;
+    }
+    .chart-wrap { position: relative; min-height: 0; background: #070b13; }
+    .ohlc-hud {
+      position: absolute; top: 10px; left: 12px; z-index: 5;
+      background: rgba(17, 24, 39, 0.88); border: 1px solid var(--border);
+      padding: 5px 10px; border-radius: 6px; font-family: ui-monospace, Consolas, monospace; font-size: 12px;
+    }
+    canvas { width: 100%; height: 100%; display: block; cursor: pointer; }
+
+    /* Bottom Constituent Daily Bars Audit Drawer */
+    .audit-drawer {
+      background: var(--panel);
+      border-top: 1px solid var(--border);
+      padding: 10px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      overflow-y: auto;
+    }
+    table { width: 100%; border-collapse: collapse; font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
+    th, td { padding: 4px 8px; text-align: left; border-bottom: 1px solid rgba(38, 52, 77, 0.6); }
+    th { color: var(--muted); font-weight: 600; }
+    .hi-tag { color: #6ee7b7; font-weight: 700; }
+    .lo-tag { color: #fca5a5; font-weight: 700; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <span>📊 Visualize_Stock</span>
+      <span class="stage-pill">Stage 01 · 真后端全链路连通版</span>
+    </div>
+    <div class="pipeline-strip" id="networkEcho">
+      链路透视：等待点击按钮发送请求...
+    </div>
+  </header>
+
+  <div class="toolbar">
+    <div class="seg" id="symGroup">
+      <button class="btn active" data-sym="US:NVDA">US:NVDA 英伟达</button>
+      <button class="btn" data-sym="US:AAPL">US:AAPL 苹果 (验证零成本复用)</button>
+    </div>
+
+    <div class="seg" id="tfGroup">
+      <button class="btn active" data-tf="1D">日线 (1D)</button>
+      <button class="btn" data-tf="1W">周线 (1W)</button>
+      <button class="btn" data-tf="1M">月线 (1M)</button>
+      <button class="btn" data-tf="1Q">季线 (1Q)</button>
+    </div>
+
+    <button id="btnSync" class="btn">🔄 重新导入日线 (测防重不翻倍 & 缺口体检)</button>
+    <span class="status-badge" id="healthBadge">库内日线: 加载中...</span>
+  </div>
+
+  <div class="main-area">
+    <div class="chart-wrap">
+      <div class="ohlc-hud" id="ohlcHud">提示：移动鼠标查看 K 线，<b>直接点击任意一根周 K / 月 K</b> 可在下方核对它是由哪几个交易日算出来的！</div>
+      <canvas id="kCanvas"></canvas>
+    </div>
+
+    <div class="audit-drawer">
+      <div id="auditTitle" style="font-weight:700;color:#93c5fd;">
+        🔍 底层合成明细核对台（点击上方图表中任意一根 K 线即可展开核对！）
+      </div>
+      <div id="auditBody" style="color:var(--muted);">
+        切换至「周线 (1W)」或「月线 (1M)」后点击任意一根柱子，这里会列出组成它的每一根权威日线，直观验证开盘取首日、收盘取末日、最高/最低与成交量累加守恒。
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const state = { symbol: 'US:NVDA', tf: '1D', bars: [], selectedIdx: -1, hoverIdx: -1 };
+    const canvas = document.getElementById('kCanvas');
+    const ctx = canvas.getContext('2d');
+
+    async function loadBars() {
+      const url = `/api/bars?symbol=${encodeURIComponent(state.symbol)}&tf=${encodeURIComponent(state.tf)}`;
+      document.getElementById('networkEcho').textContent = `📡 前端请求: GET ${url} ──▶ FastAPI ──▶ SQLite ──▶ resampler.py`;
+      const res = await fetch(url);
+      const data = await res.json();
+      if (!res.ok) {
+        document.getElementById('healthBadge').textContent = `接口待完成: ${data.detail || res.status}`;
+        return;
+      }
+      state.bars = data.bars || [];
+      state.selectedIdx = state.bars.length - 1;
+      const gapTxt = data.missing_days.length === 0 ? '漏采缺口 0 天 ✓' : `发现缺口 ${data.missing_days.join(',')}`;
+      const tailTxt = data.unfinished_tail ? ' · ⏳末根周期截至最新交易日' : '';
+      document.getElementById('healthBadge').textContent =
+        `SQLite权威日线: ${data.daily_count} 根 → 合成 ${data.timeframe}: ${data.bar_count} 根 (${gapTxt}${tailTxt})`;
+      renderChart();
+      if (state.selectedIdx >= 0) renderAuditTable(state.bars[state.selectedIdx]);
+    }
+
+    async function syncNow() {
+      const url = `/api/sync/${encodeURIComponent(state.symbol)}`;
+      const res = await fetch(url, { method: 'POST' });
+      const data = await res.json();
+      document.getElementById('healthBadge').textContent =
+        `✅ 本次导入 ${data.imported_batch_size} 条 → 库内仍精准保持 ${data.stored_count} 条（幂等防重未翻倍！）`;
+      await loadBars();
+    }
+
+    function renderChart() {
+      const rect = canvas.parentElement.getBoundingClientRect();
+      const dpr = window.devicePixelRatio || 1;
+      canvas.width = Math.floor(rect.width * dpr);
+      canvas.height = Math.floor(rect.height * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      const W = rect.width, H = rect.height;
+      ctx.clearRect(0, 0, W, H);
+
+      const bars = state.bars;
+      if (!bars.length) return;
+      const padL = 16, padR = 68, padT = 44, padB = 24;
+      const priceH = Math.floor((H - padT - padB) * 0.74);
+      const volTop = padT + priceH + 10, volH = H - padB - volTop;
+      const plotW = W - padL - padR;
+
+      let minP = Math.min(...bars.map(b => b.low));
+      let maxP = Math.max(...bars.map(b => b.high));
+      const mg = (maxP - minP) * 0.1 || 1; minP -= mg; maxP += mg;
+      const maxV = Math.max(...bars.map(b => b.volume)) || 1;
+
+      const xOf = i => padL + ((i + 0.5) / bars.length) * plotW;
+      const yOf = p => padT + (1 - (p - minP) / (maxP - minP)) * priceH;
+      const barW = Math.max(2.5, Math.min(18, (plotW / bars.length) * 0.66));
+      state._plot = { padL, plotW, count: bars.length };
+
+      ctx.strokeStyle = 'rgba(38, 52, 77, 0.55)';
+      ctx.fillStyle = '#64748b';
+      ctx.font = '11px ui-monospace, Consolas, monospace';
+      for (let g = 0; g <= 4; g++) {
+        const py = padT + (priceH * g) / 4;
+        const pv = maxP - ((maxP - minP) * g) / 4;
+        ctx.beginPath(); ctx.moveTo(padL, py); ctx.lineTo(W - padR, py); ctx.stroke();
+        ctx.fillText('$' + pv.toFixed(1), W - padR + 6, py + 4);
+      }
+
+      bars.forEach((b, i) => {
+        const cx = xOf(i), up = b.close >= b.open;
+        const col = up ? '#10b981' : '#ef4444';
+        if (i === state.selectedIdx) {
+          ctx.fillStyle = 'rgba(59, 130, 246, 0.16)';
+          ctx.fillRect(cx - barW * 0.9, padT, barW * 1.8, H - padT - padB);
+        }
+        ctx.strokeStyle = col; ctx.fillStyle = col;
+        ctx.beginPath(); ctx.moveTo(cx, yOf(b.high)); ctx.lineTo(cx, yOf(b.low)); ctx.stroke();
+        const yo = yOf(b.open), yc = yOf(b.close);
+        ctx.fillRect(cx - barW / 2, Math.min(yo, yc), barW, Math.max(1.5, Math.abs(yc - yo)));
+
+        const vh = (b.volume / maxV) * volH;
+        ctx.fillStyle = up ? 'rgba(16,185,129,0.45)' : 'rgba(239,68,68,0.45)';
+        ctx.fillRect(cx - barW / 2, volTop + volH - vh, barW, vh);
+      });
+
+      const step = Math.max(1, Math.floor(bars.length / 7));
+      ctx.fillStyle = '#64748b';
+      for (let i = 0; i < bars.length; i += step) {
+        ctx.fillText(bars[i].time.slice(2, 10), xOf(i) - 20, H - 6);
+      }
+
+      const focus = bars[state.hoverIdx >= 0 ? state.hoverIdx : state.selectedIdx];
+      if (focus) {
+        document.getElementById('ohlcHud').innerHTML =
+          `<b>${state.symbol} (${state.tf})</b> 定格日:<span style="color:#93c5fd">${focus.time}</span> ` +
+          `O:$${focus.open} H:$${focus.high} L:$${focus.low} C:<b>$${focus.close}</b> ` +
+          `Vol:${focus.volume.toLocaleString()} ` +
+          `<span style="color:#22d3ee">[含 ${focus.bar_count || 1} 个交易日 · 点击柱子在下方核对]</span>`;
+      }
+    }
+
+    function renderAuditTable(bar) {
+      if (!bar) return;
+      const src = bar.source_bars || [];
+      document.getElementById('auditTitle').innerHTML =
+        `🔍 合成溯源核对：当前选中的 <b>${state.tf}</b> K线（定格于 <b>${bar.time}</b>）共由 <b>${bar.bar_count || src.length || 1}</b> 个真实交易日合成`;
+      if (!src.length) {
+        document.getElementById('auditBody').textContent =
+          `当前 K 线尚未附带 source_bars 明细（完成 Step 1.3 后这里将展示完整构成日线表！）。当前包含日期: ${(bar.source_days || [bar.time]).join(', ')}`;
+        return;
+      }
+      const rowsHtml = src.map((d, idx) => {
+        const openNote = idx === 0 ? ' 👈 周期开盘价来源' : '';
+        const closeNote = idx === src.length - 1 ? ' 👈 周期收盘&日期来源' : '';
+        const hiCls = d.high === bar.high ? 'class="hi-tag"' : '';
+        const loCls = d.low === bar.low ? 'class="lo-tag"' : '';
+        return `<tr>
+          <td>${idx + 1}</td>
+          <td><b>${d.time}</b></td>
+          <td>$${d.open}${openNote}</td>
+          <td ${hiCls}>$${d.high}${d.high === bar.high ? ' (最高)' : ''}</td>
+          <td ${loCls}>$${d.low}${d.low === bar.low ? ' (最低)' : ''}</td>
+          <td>$${d.close}${closeNote}</td>
+          <td>${d.volume.toLocaleString()}</td>
+        </tr>`;
+      }).join('');
+      document.getElementById('auditBody').innerHTML =
+        `<table><thead><tr><th>#</th><th>原始交易日</th><th>开盘 Open</th><th>最高 High</th><th>最低 Low</th><th>收盘 Close</th><th>成交量 Volume</th></tr></thead>` +
+        `<tbody>${rowsHtml}<tr style="background:rgba(59,130,246,0.12);font-weight:700;">` +
+        `<td colspan="2">👉 合成结果核对</td><td>$${bar.open}</td><td class="hi-tag">$${bar.high}</td><td class="lo-tag">$${bar.low}</td><td>$${bar.close}</td><td>${bar.volume.toLocaleString()} (总和一致 ✓)</td></tr></tbody></table>`;
+    }
+
+    canvas.addEventListener('mousemove', e => {
+      if (!state._plot) return;
+      const r = canvas.getBoundingClientRect();
+      const idx = Math.floor(((e.clientX - r.left - state._plot.padL) / state._plot.plotW) * state._plot.count);
+      if (idx >= 0 && idx < state.bars.length) { state.hoverIdx = idx; renderChart(); }
+    });
+    canvas.addEventListener('click', () => {
+      if (state.hoverIdx >= 0) {
+        state.selectedIdx = state.hoverIdx;
+        renderChart();
+        renderAuditTable(state.bars[state.selectedIdx]);
+      }
+    });
+
+    document.querySelectorAll('#symGroup button').forEach(b => {
+      b.onclick = () => {
+        document.querySelectorAll('#symGroup button').forEach(x => x.classList.remove('active'));
+        b.classList.add('active');
+        state.symbol = b.dataset.sym;
+        loadBars();
+      };
+    });
+    document.querySelectorAll('#tfGroup button').forEach(b => {
+      b.onclick = () => {
+        document.querySelectorAll('#tfGroup button').forEach(x => x.classList.remove('active'));
+        b.classList.add('active');
+        state.tf = b.dataset.tf;
+        loadBars();
+      };
+    });
+    document.getElementById('btnSync').onclick = syncNow;
+    window.addEventListener('resize', renderChart);
+    loadBars();
+  </script>
+</body>
+</html>
