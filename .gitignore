@@ -14,7 +14,7 @@ build/
 .env
 .env.local
 
-# Private Local Brain & Blueprints (readable by local IDE/AI, NEVER pushed to public GitHub)
+# Local Notes, Prototypes & Private Playbooks
 SOP.md
 MEMORY.md
 AGENTS.md
@@ -23,8 +23,10 @@ PROGRESS.md
 docs/
 devlog/
 playgrounds/
+skills/private/
+tests/evals_private/
 
-# Local Market Data & Databases (never commit raw market data or personal logs)
+# Local Market Data, Models & Databases
 data/*
 !data/sample/
 !data/sample/**
@@ -34,9 +36,11 @@ data/*
 *.parquet
 *.duckdb
 *.duckdb.wal
+*.pt
+*.onnx
 *.tmp
 
-# IDE & AI Assistant Local State
+# IDE & Local State
 .vscode/
 .idea/
 .claude/

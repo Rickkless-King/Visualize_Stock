@@ -1,47 +1,25 @@
 # Visualize_Stock
 
-> 一个**透视市场**的美股交易与可视化复盘工作台。  
-> 用固定代码处理结构性数据，用 AI Agent 处理非结构性数据。
+一张人和 AI 共用的美股研究画布。
+
+我想解决一个具体问题：当我亲手把策略窗口从 50 个交易日拖到 30 个（或挪动一条支撑线锚点）时，工作台能否由固定代码重算结果，并让 AI 准确指出哪个信号变了、为什么变，以及这套方法放到全市场其他股票上是否依然成立？
 
 [![Python](https://img.shields.io/badge/Python-3.12+-3776AB?logo=python&logoColor=white)](https://www.python.org/)
-[![FastAPI](https://img.shields.io/badge/Backend-FastAPI-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
 **免责声明**：本项目仅用于个人金融工程学习、数据可视化研究与交易纪律记录，不构成任何证券投资咨询或买卖建议。
 
 ---
 
-## 项目简介
+## 当前进展
 
-`Visualize_Stock` 是一个面向个人主观研究者的 **左画布 + 右 Copilot** 交互式市场透视工作台，致力于把分散在多个网页里的**条件/指标选股、多周期走势、关键基本面事件节点与 AI 归因复盘**收敛到同一张画布上：
-
-- **混合选股栏**：支持市值、区间最大回撤、主题标签等横截面筛选，兼容类通达信（`MyTT`）技术指标表达式沙盒校验与信号回标。
-- **事件图钉 K 线画布**：支持多周期重采样，将财报（`E`）、分红（`D`）与放量跳空异动（`!`）按交易日历自动锚定至对应 K 线。
-- **双向共享画布 Agent**：点击画布事件节点即可带入上下文做多源证据归因；Agent 亦可通过工具在画布上标记关键节点或高亮走势区间。
-- **可插拔与自带密钥（BYOK）**：支持用户本地配置主流大模型与多市场数据源 API Key，未配置高配源时自动降级至公开免费数据源。
+- **已验证（可本地运行测试）**：`NVDA`、`AAPL` 日线按自然周与自然月平行聚合（`src/engine/resampler.py`），含美股法定节假日短周、跨年跨月周与成交量守恒测试（`tests/test_resampler.py`）。
+- **交互原型（本地验证）**：拖动策略区间重算、多标的 `0%` 同起点比较、追问改动原因与历史逐根盲测回放。
+- **正在开发（Stage 01）**：接入本地 SQLite 日线防重存储、缺口校验与 FastAPI 多周期切换页面（支持点击周 K 核对底层构成日线）。
 
 ---
 
-## 代码结构
-
-```text
-Visualize_Stock/
-├── src/
-│   ├── core/          # 核心数据模型与市场配置契约
-│   ├── providers/     # 行情、基本面数据源与大模型接入网关
-│   ├── storage/       # Parquet/DuckDB 时序底座与 SQLite 状态存储
-│   ├── engine/        # 重采样、事件图钉检测、条件与指标选股引擎
-│   ├── agent/         # 共享画布 Agent 与工具集
-│   └── app/           # FastAPI 服务与 Web 工作台静态资源
-├── tests/             # pytest 自动化单元测试
-├── data/sample/       # 最小脱敏演示样例数据
-├── pyproject.toml     # 项目与测试配置
-└── requirements.txt   # Python 依赖清单
-```
-
----
-
-## 快速开始
+## 快速验证
 
 ```powershell
 # 1. 创建并激活虚拟环境（Python 3.12+）
@@ -51,9 +29,6 @@ python -m venv .venv
 # 2. 安装依赖
 pip install -r requirements.txt
 
-# 3. 复制环境变量模板（按需填入自己的 API Key）
-copy .env.example .env
-
-# 4. 运行单元测试
+# 3. 运行单元测试
 pytest -x
 ```
