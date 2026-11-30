@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 BarDict = dict[str, Any]
-SUPPORTED_TIMEFRAMES = ("1D", "1W", "1M")
+SUPPORTED_TIMEFRAMES = ("1D", "1W", "1M","1Q")
 
 
 def load_daily_csv(csv_path: str | Path) -> list[BarDict]:
@@ -69,7 +69,14 @@ def get_period_key(date_str: str, timeframe: str) -> str:
         monday = dt - timedelta(days=dt.weekday())
         return monday.strftime("%Y-%m-%d")
 
-    return dt.strftime("%Y-%m")
+    if timeframe=="1M":
+        return dt.strftime("%Y-%m")
+
+    if timeframe=="1Q":
+        quarter=(dt.month-1)//3+1
+        return f"{dt.year}-Q{quarter}"
+
+
 
 
 # =====================================================================
@@ -101,6 +108,9 @@ def aggregate_ohlcv_group(group_bars: list[BarDict]) -> BarDict:
         "volume": sum(bar["volume"] for bar in group_bars),
         "high": max(bar["high"] for bar in group_bars),
         "low": min(bar["low"] for bar in group_bars),
+        "bar_count":len(group_bars),
+        "source_days":[bar["time"] for bar in group_bars],
+        "source_bars":[dict(bar) for bar in group_bars],
     }
 
 

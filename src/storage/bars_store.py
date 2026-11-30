@@ -17,19 +17,37 @@ from typing import Any
 
 BarDict = dict[str, Any]
 
-# 2025-11 至 2026-11 美股法定休市日表（用于区分“正常放假休市”与“程序漏抓缺口”）
+# 2025-11 至 2027-12 美股 NYSE/Nasdaq 法定全天休市日表（美东交易日历口径）
+# 说明：
+#   1) 用于区分“正常法定休市”与“程序漏抓缺口”；
+#   2) 兼容 2026-12-06 生效的 Nasdaq / NYSE Arca 23/5 制度：美东周日晚 21:00 开出的夜盘在清算上
+#      统一归属周一交易日（绝不产生周日日线）；若周一恰逢下表法定假日，则前一周日晚夜盘同步闭市。
 US_MARKET_HOLIDAYS: set[str] = {
+    # 2025 年末
     "2025-11-27",  # 感恩节
     "2025-12-25",  # 圣诞节
+    # 2026 全年
     "2026-01-01",  # 元旦
     "2026-01-19",  # 马丁路德金纪念日
     "2026-02-16",  # 总统日
     "2026-04-03",  # 耶稣受难日
     "2026-05-25",  # 阵亡将士纪念日
     "2026-06-19",  # 六月节
-    "2026-07-03",  # 独立日补休
+    "2026-07-03",  # 独立日补休（7/4 周六，周五闭市）
     "2026-09-07",  # 劳工节
     "2026-11-26",  # 感恩节
+    "2026-12-25",  # 圣诞节（23/5 启动后首个全天休市日）
+    # 2027 全年（覆盖春招演示与实盘周期）
+    "2027-01-01",  # 元旦
+    "2027-01-18",  # 马丁路德金纪念日
+    "2027-02-15",  # 总统日
+    "2027-03-26",  # 耶稣受难日
+    "2027-05-31",  # 阵亡将士纪念日
+    "2027-06-18",  # 六月节补休
+    "2027-07-05",  # 独立日补休
+    "2027-09-06",  # 劳工节
+    "2027-11-25",  # 感恩节
+    "2027-12-24",  # 圣诞节补休
 }
 
 
@@ -80,7 +98,12 @@ def save_daily_bars(db_path: str | Path, symbol: str, bars: list[BarDict]) -> in
         # 2) 在循环里调 conn.execute(上面的SQL字符串, (symbol, bar["time"], bar["open"], bar["high"], bar["low"], bar["close"], bar["volume"]))
         # 3) 循环外已帮你写好 conn.commit() 和统计总条数返回，删掉下面这行 NotImplementedError 即可！
         # -----------------------------------------------------------------
-        raise NotImplementedError("请完成 Step 1.2：在 bars_store.py 中补全 save_daily_bars 的 5 行写入循环")
+        sql="INSERT OR REPLACE INTO daily_bars (symbol,time,open,high,low,close,volume) VALUES(?,?,?,?,?,?,?)"
+        for bar in bars:
+            conn.execute(
+                sql,
+                (symbol,bar["time"],bar["open"],bar["high"],bar["low"],bar["close"],bar["volume"]),
+            )
 
         conn.commit()
         row = conn.execute(

@@ -77,7 +77,8 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         #     2) 调用缺口体检函数：missing_days = find_missing_weekdays(daily_bars)
         #     然后删掉下面这行 NotImplementedError，让最底下的 return {...} 把 JSON 发给浏览器！
         # -----------------------------------------------------------------
-        raise NotImplementedError("请完成 Step 1.4：在 server.py 中调用 resample_bars 与 find_missing_weekdays")
+        bars=resample_bars(daily_bars,tf)
+        missing_days=find_missing_weekdays(daily_bars)
 
         return {
             "symbol": norm_sym,

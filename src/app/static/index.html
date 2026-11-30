@@ -149,32 +149,43 @@
     const canvas = document.getElementById('kCanvas');
     const ctx = canvas.getContext('2d');
 
-    async function loadBars() {
+    async function loadBars(keepSyncBadge = false) {
       const url = `/api/bars?symbol=${encodeURIComponent(state.symbol)}&tf=${encodeURIComponent(state.tf)}`;
       document.getElementById('networkEcho').textContent = `📡 前端请求: GET ${url} ──▶ FastAPI ──▶ SQLite ──▶ resampler.py`;
       const res = await fetch(url);
-      const data = await res.json();
       if (!res.ok) {
-        document.getElementById('healthBadge').textContent = `接口待完成: ${data.detail || res.status}`;
+        if (!keepSyncBadge) {
+          document.getElementById('healthBadge').textContent =
+            '⏳ 闯关进行中：待完成 Step 1.4 (/api/bars) 后自动点亮 K 线画布';
+        }
         return;
       }
+      const data = await res.json();
       state.bars = data.bars || [];
       state.selectedIdx = state.bars.length - 1;
       const gapTxt = data.missing_days.length === 0 ? '漏采缺口 0 天 ✓' : `发现缺口 ${data.missing_days.join(',')}`;
       const tailTxt = data.unfinished_tail ? ' · ⏳末根周期截至最新交易日' : '';
-      document.getElementById('healthBadge').textContent =
-        `SQLite权威日线: ${data.daily_count} 根 → 合成 ${data.timeframe}: ${data.bar_count} 根 (${gapTxt}${tailTxt})`;
+      if (!keepSyncBadge) {
+        document.getElementById('healthBadge').textContent =
+          `SQLite权威日线: ${data.daily_count} 根 → 合成 ${data.timeframe}: ${data.bar_count} 根 (${gapTxt}${tailTxt})`;
+      }
       renderChart();
       if (state.selectedIdx >= 0) renderAuditTable(state.bars[state.selectedIdx]);
     }
 
     async function syncNow() {
       const url = `/api/sync/${encodeURIComponent(state.symbol)}`;
+      document.getElementById('networkEcho').textContent = `📡 前端请求: POST ${url} ──▶ FastAPI ──▶ save_daily_bars()`;
       const res = await fetch(url, { method: 'POST' });
+      if (!res.ok) {
+        document.getElementById('healthBadge').textContent =
+          '⏳ 待完成 Step 1.2：补全 bars_store.py 的 save_daily_bars() 后即可导入！';
+        return;
+      }
       const data = await res.json();
       document.getElementById('healthBadge').textContent =
-        `✅ 本次导入 ${data.imported_batch_size} 条 → 库内仍精准保持 ${data.stored_count} 条（幂等防重未翻倍！）`;
-      await loadBars();
+        `✅ 本次导入 ${data.imported_batch_size} 条 → 库内仍精准保持 ${data.stored_count} 条（漏采缺口 ${data.missing_days.length} 天 · 幂等防重未翻倍！）`;
+      await loadBars(true);
     }
 
     function renderChart() {
