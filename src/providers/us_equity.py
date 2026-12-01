@@ -21,6 +21,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 import json
 from pathlib import Path
+import time
 from typing import Any
 import urllib.request
 from zoneinfo import ZoneInfo
@@ -221,6 +222,48 @@ SAMPLE_CORPORATE_EVENTS: dict[str, dict[str, list[dict[str, Any]]]] = {
                 "source": "盘中卖方快讯",
             },
         ],
+        "future_catalysts": [
+            {
+                "date": "2026-12-02",
+                "category": "C",
+                "confidence": "CONFIRMED",
+                "curation_track": "subagent_curator",
+                "title": "召开 GTC AI 架构主题演讲",
+                "summary": "CEO 主题演讲披露机柜互联与推理架构路线图（◆ 已官宣定档）。",
+                "source_url": "https://investor.nvidia.com/events",
+                "evidence_quote": "NVIDIA IR Events Calendar: Keynote Dec 2, 2026",
+            },
+            {
+                "date": "2026-12-10",
+                "category": "E",
+                "confidence": "CONFIRMED",
+                "curation_track": "deterministic_calendar",
+                "title": "年度报告 / 业绩交流窗口",
+                "summary": "固定财报与年报交流日程，留意云厂商资本开支指引。",
+                "source_url": "https://www.sec.gov/edgar",
+                "evidence_quote": "Scheduled Financial Calendar Window",
+            },
+            {
+                "date": "2026-12-18",
+                "category": "I",
+                "confidence": "CONFIRMED",
+                "curation_track": "deterministic_calendar",
+                "title": "标普500/纳指100 季度权重再平衡生效",
+                "summary": "周五盘尾 MOC 集合竞价百亿级被动指数基金强制权重调仓。",
+                "source_url": "https://www.spglobal.com/spdji",
+                "evidence_quote": "S&P DJI Quarterly Rebalance Effective After Market Close",
+            },
+            {
+                "date": "2026-12-23",
+                "category": "H",
+                "confidence": "EXPECTED",
+                "curation_track": "subagent_curator",
+                "title": "参议院 AI 算力合规听证会 (预期窗口)",
+                "summary": "行业代表拟出席国会听证，最终议程时刻待锁定（◇ 预期窗口）。",
+                "source_url": "https://www.senate.gov/committees",
+                "evidence_quote": "Tentative December Oversight Hearing Window",
+            },
+        ],
     },
     "US:AAPL": {
         "earnings": [
@@ -266,19 +309,73 @@ SAMPLE_CORPORATE_EVENTS: dict[str, dict[str, list[dict[str, Any]]]] = {
                 "source": "渠道跟踪简讯",
             }
         ],
+        "future_catalysts": [
+            {
+                "date": "2026-12-04",
+                "category": "C",
+                "confidence": "CONFIRMED",
+                "curation_track": "subagent_curator",
+                "title": "Apple AI 冬季系统特性推送",
+                "summary": "端侧智能多语种特性正式推送节点（◆ 已官宣定档）。",
+                "source_url": "https://www.apple.com/newsroom",
+                "evidence_quote": "Official December Software Release Window",
+            },
+            {
+                "date": "2026-12-16",
+                "category": "M",
+                "confidence": "CONFIRMED",
+                "curation_track": "deterministic_calendar",
+                "title": "美联储 FOMC 利率决议与点阵图",
+                "summary": "美东 14:00 公布利率决议及经济预测摘要，影响科技股折现率。",
+                "source_url": "https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm",
+                "evidence_quote": "FOMC Scheduled Meeting Dec 15-16",
+            },
+            {
+                "date": "2026-12-18",
+                "category": "I",
+                "confidence": "CONFIRMED",
+                "curation_track": "deterministic_calendar",
+                "title": "标普500 季度权重再平衡调仓",
+                "summary": "周五收盘集合竞价被动指数基金调仓生效日。",
+                "source_url": "https://www.spglobal.com/spdji",
+                "evidence_quote": "Quarterly Index Rebalance Effective Date",
+            },
+        ],
     },
 }
 
+SESSION_LABELS_ZH = {
+    "night": "🟢 23/5 夜盘交易中 (21:00–04:00 ET)",
+    "pre_market": "🟢 盘前交易中 (04:00–09:30 ET)",
+    "regular": "🟢 常规核心盘交易中 (09:30–16:00 ET)",
+    "after_hours": "🟢 盘后交易中 (16:00–20:00 ET)",
+    "clearing_pause": "⏸️ 清算停盘 / 休市窗 (非交易时段)",
+}
+
+
+def get_live_session_status(ts: float | None = None) -> dict[str, Any]:
+    """实时返回美东当前所处的 Nasdaq / NYSE Arca 23/5 子时段状态（供画布竖向呼吸阴影带着色）."""
+    now_ts = time.time() if ts is None else ts
+    session_code = classify_us_session(now_ts)
+    dt_et = datetime.fromtimestamp(now_ts, tz=NY_TZ)
+    return {
+        "session": session_code,
+        "is_trading": session_code != "clearing_pause",
+        "label_zh": SESSION_LABELS_ZH.get(session_code, session_code),
+        "et_clock": dt_et.strftime("%Y-%m-%d %H:%M ET"),
+    }
+
 
 def get_corporate_events(symbol: str) -> dict[str, list[dict[str, Any]]]:
-    """获取指定美股标的的财报(E)、拆股(S)、分红(D)及带精确美东时间戳的新闻台账."""
+    """获取指定美股标的的财报(E)、拆股(S)、分红(D)、新闻时间戳及未来前瞻催化台账."""
     norm_sym, _ = normalize_symbol(symbol)
     raw = SAMPLE_CORPORATE_EVENTS.get(norm_sym)
     if not raw:
-        return {"earnings": [], "splits": [], "dividends": [], "news": []}
+        return {"earnings": [], "splits": [], "dividends": [], "news": [], "future_catalysts": []}
     return {
         "earnings": [dict(item) for item in raw.get("earnings", [])],
         "splits": [dict(item) for item in raw.get("splits", [])],
         "dividends": [dict(item) for item in raw.get("dividends", [])],
         "news": [dict(item) for item in raw.get("news", [])],
+        "future_catalysts": [dict(item) for item in raw.get("future_catalysts", [])],
     }

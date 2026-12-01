@@ -14,6 +14,7 @@ import httpx
 
 from app.server import create_app
 from engine.pin_detector import (
+    build_future_horizon,
     compute_volume_band_series,
     detect_gap_volume_pins,
     snap_pin_to_bar,
@@ -114,8 +115,11 @@ def test_step2_3_fastapi_bars_pins_visibility_and_weekly_snap(tmp_path: Path) ->
 
     assert body_1d["default_pin_count"] == sum(1 for p in pins_1d if p["category"] in ("E", "S"))
     assert body_1d["volume_band"]["evaluated_count"] == 231
-    # 未来 2026-12-20 财报已被自动过滤，绝不混入图钉列表
+    # 未来 2026-12-20 财报已被自动从历史图钉过滤，并分流进右侧 future_horizon 催化轴
     assert all(p["raw_timestamp"] != "2026-12-20" for p in pins_1d)
+    assert "session" in body_1d["live_session"]
+    assert len(body_1d["future_horizon"]["events"]) >= 4
+    assert {e["confidence"] for e in body_1d["future_horizon"]["events"]} == {"CONFIRMED", "EXPECTED"}
 
     # 切换至周线 (1W) 与第二只股票 AAPL，验证图钉自动顺延吸附到周 K 线定格日
     resp_aapl_1w = client.get("/api/bars", params={"symbol": "US:AAPL", "tf": "1W"})
@@ -217,3 +221,32 @@ def test_step2_4_secret_vault_causality_guard_and_agent_sse_stream(tmp_path: Pat
     assert "单凭 14:45 简报无法解释早盘下跌" in raw_sse
     assert "什么会改变这个判断？" in raw_sse
     assert "event: done" in raw_sse
+
+
+def test_future_horizon_curator_guardrails() -> None:
+    """验证 CatalystCurator 双轨策展硬门禁：无原文链接不上屏、非白名单噪音拦截、30天 Top 5 密度上限."""
+    nvda_daily = load_daily_csv(SAMPLE_DIR / "nvda_daily.csv")
+    noisy_bundle = {
+        "future_catalysts": [
+            # 无 source_url 的小道传闻 -> 必须被硬门禁拦截
+            {"date": "2026-12-01", "category": "C", "confidence": "EXPECTED", "title": "无出处传闻", "source_url": ""},
+            # 不在四类高波动白名单里的日常公关噪音 -> 必须被硬门禁拦截
+            {"date": "2026-12-02", "category": "PR_NOISE", "confidence": "CONFIRMED", "title": "高管日常致辞", "source_url": "https://x.com/pr"},
+            # 6 条合法事件 -> 触发密度上限最多保留前 5 条，且上下鱼骨交错 (above / below)
+            *[
+                {
+                    "date": f"2026-12-0{d}",
+                    "category": "C",
+                    "confidence": "CONFIRMED" if d % 2 == 0 else "EXPECTED",
+                    "title": f"合规催化节点 {d}",
+                    "source_url": f"https://investor.nvidia.com/{d}",
+                }
+                for d in range(3, 9)
+            ],
+        ]
+    }
+    horizon = build_future_horizon("US:NVDA", nvda_daily, noisy_bundle, horizon_slots=24)
+    events = horizon["events"]
+    assert len(events) == 5
+    assert [e["lane"] for e in events[:4]] == ["above", "below", "above", "below"]
+    assert all(e["facts"]["source_url"] for e in events)

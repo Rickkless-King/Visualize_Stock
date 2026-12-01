@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Visualize_Stock · Stage 02 图钉顺延、量能带与右侧真 Agent 归因工作台</title>
+  <title>Visualize_Stock · Stage 02 过去K线 ⇄ 23/5当下 ⇄ 未来催化同轴工作台</title>
   <style>
     :root {
       --bg: #090d16;
@@ -37,19 +37,27 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 12px;
+      gap: 10px;
       flex-shrink: 0;
     }
-    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; white-space: nowrap; }
+    .brand { display: flex; align-items: center; gap: 9px; font-weight: 700; white-space: nowrap; }
     .stage-pill {
       font-size: 11px; padding: 2px 8px; border-radius: 99px;
       background: rgba(59, 130, 246, 0.18); border: 1px solid rgba(96, 165, 250, 0.4); color: #93c5fd;
+    }
+    .session-pill {
+      font-size: 11.5px; padding: 3px 9px; border-radius: 99px;
+      background: rgba(16, 185, 129, 0.14); border: 1px solid rgba(52, 211, 153, 0.42); color: #6ee7b7;
+      white-space: nowrap;
+    }
+    .session-pill.paused {
+      background: rgba(148, 163, 184, 0.14); border-color: rgba(148, 163, 184, 0.35); color: #cbd5e1;
     }
     .pipeline-strip {
       font-size: 11.5px; color: #a5f3fc; font-family: ui-monospace, Consolas, monospace;
       background: rgba(34, 211, 238, 0.08); border: 1px solid rgba(34, 211, 238, 0.28);
       padding: 3px 10px; border-radius: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-      flex: 1; max-width: 650px;
+      flex: 1; max-width: 520px;
     }
     .header-right { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
     .key-btn {
@@ -67,21 +75,24 @@
       display: flex;
       flex-wrap: wrap;
       align-items: center;
-      gap: 9px;
+      gap: 8px;
       flex-shrink: 0;
     }
     button, select, input { font-family: inherit; font-size: 12.5px; color: var(--text); }
     .btn {
       background: var(--panel-2); border: 1px solid var(--border);
-      padding: 4px 10px; border-radius: 6px; cursor: pointer; transition: 0.15s;
+      padding: 4px 9px; border-radius: 6px; cursor: pointer; transition: 0.15s;
     }
     .btn:hover { border-color: var(--accent); }
     .btn.active { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+    .btn-cyan {
+      background: rgba(34, 211, 238, 0.13); border: 1px solid rgba(34, 211, 238, 0.45); color: #a5f3fc;
+    }
     .seg { display: inline-flex; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
     .seg button { border: none; border-radius: 0; background: var(--bg); }
     .pin-toggle {
       display: inline-flex; align-items: center; gap: 4px;
-      padding: 4px 9px; border-radius: 6px; border: 1px solid var(--border);
+      padding: 4px 8px; border-radius: 6px; border: 1px solid var(--border);
       background: #0d1424; color: var(--muted); cursor: pointer; font-size: 12px;
     }
     .pin-toggle.on { color: #fff; font-weight: 600; }
@@ -107,14 +118,15 @@
       min-height: 0;
       border-right: 1px solid var(--border);
     }
-    .chart-wrap { position: relative; min-height: 0; background: #070b13; }
+    .chart-wrap { position: relative; min-height: 0; background: #070b13; user-select: none; }
     .ohlc-hud {
       position: absolute; top: 9px; left: 12px; right: 76px; z-index: 5;
       background: rgba(17, 24, 39, 0.88); border: 1px solid var(--border);
       padding: 5px 10px; border-radius: 6px; font-family: ui-monospace, Consolas, monospace; font-size: 11.5px;
       pointer-events: none;
     }
-    canvas { width: 100%; height: 100%; display: block; cursor: pointer; }
+    canvas { width: 100%; height: 100%; display: block; cursor: grab; }
+    canvas:active { cursor: grabbing; }
 
     .audit-drawer {
       background: var(--panel);
@@ -146,7 +158,6 @@
     .fact-label { font-size: 11px; color: var(--muted); margin-bottom: 2px; }
     .fact-val { font-family: ui-monospace, Consolas, monospace; font-weight: 600; color: #f1f5f9; }
 
-    /* Right Copilot Agent 1.0 Panel */
     .copilot-pane {
       background: #0c1322;
       display: flex;
@@ -169,10 +180,7 @@
       border-bottom: 1px solid var(--border);
       color: #93c5fd;
     }
-    .trace-bar.warn {
-      background: rgba(245, 158, 11, 0.14);
-      color: #fde68a;
-    }
+    .trace-bar.warn { background: rgba(245, 158, 11, 0.14); color: #fde68a; }
     .copilot-body {
       flex: 1;
       padding: 12px;
@@ -212,7 +220,6 @@
     }
     .pin-chip:hover { border-color: #60a5fa; color: #fff; }
 
-    /* Modal */
     .modal-mask {
       position: fixed; inset: 0; background: rgba(3, 7, 18, 0.75);
       display: none; align-items: center; justify-content: center; z-index: 50;
@@ -233,7 +240,8 @@
   <header>
     <div class="brand">
       <span>📊 Visualize_Stock</span>
-      <span class="stage-pill">Stage 02 · E/S/D/! 图钉 + 右侧 Agent 1.0</span>
+      <span class="stage-pill">Stage 02 · 过去K线 ⇄ 23/5当下 ⇄ 未来催化同轴版</span>
+      <span class="session-pill" id="liveSessionPill">🟢 23/5 状态读取中...</span>
     </div>
     <div class="pipeline-strip" id="networkEcho">
       链路透视：等待请求...
@@ -257,35 +265,37 @@
     </div>
 
     <div style="display:inline-flex;align-items:center;gap:5px;" id="pinFilterGroup">
-      <span style="color:var(--muted);font-size:12px;">图钉降噪:</span>
-      <button class="pin-toggle on" data-cat="E" title="财报图钉（默认开启）">[E] 财报 <span id="cntE">0</span></button>
-      <button class="pin-toggle on" data-cat="S" title="拆股复权图钉（默认开启）">[S] 拆股 <span id="cntS">0</span></button>
-      <button class="pin-toggle" data-cat="D" title="分红除息图钉（按需点亮）">[D] 分红 <span id="cntD">0</span></button>
-      <button class="pin-toggle" data-cat="!" title="跳空≥3% 或 量比≥2x 异动图钉（按需点亮）">[!] 异动 <span id="cntBang">0</span></button>
+      <span style="color:var(--muted);font-size:12px;">图钉:</span>
+      <button class="pin-toggle on" data-cat="E">[E] 财报 <span id="cntE">0</span></button>
+      <button class="pin-toggle on" data-cat="S">[S] 拆股 <span id="cntS">0</span></button>
+      <button class="pin-toggle" data-cat="D">[D] 分红 <span id="cntD">0</span></button>
+      <button class="pin-toggle" data-cat="!">[!] 异动 <span id="cntBang">0</span></button>
     </div>
 
     <button id="btnBandToggle" class="btn band-toggle">📊 量能 P10~P90 参考带</button>
-    <button id="btnSync" class="btn">🔄 防重导入体检</button>
+    <button id="btnHorizonView" class="btn btn-cyan" title="定位到『过去K线 ⇄ 23/5呼吸带 ⇄ 未来催化鱼骨横轴』交界处">🔭 过去⇄未来同轴</button>
+    <button id="btnFullHistory" class="btn" title="缩放到全量历史 K 线">🌐 全景</button>
+    <button id="btnSync" class="btn">🔄 防重体检</button>
     <span class="status-badge" id="healthBadge">加载中...</span>
   </div>
 
   <div class="workspace">
     <div class="left-pane">
       <div class="chart-wrap">
-        <div class="ohlc-hud" id="ohlcHud">提示：直接点击图上 <b>[E]/[S]/[D]/[!]</b> 图钉唤醒右侧 Agent 归因；点击 K 线柱核对底层合成日线！</div>
+        <div class="ohlc-hud" id="ohlcHud">提示：<b>按住鼠标左键左右拖拽</b>可回看历史图钉或滑入右侧<b>未来催化水平轴</b>；滚轮可缩放！</div>
         <canvas id="kCanvas"></canvas>
       </div>
 
       <div class="audit-drawer">
         <div class="drawer-tabs">
           <div style="display:flex;gap:6px;align-items:center;">
-            <button class="tab-pill active" id="tabPinFacts">📌 图钉可复算事实卡</button>
+            <button class="tab-pill active" id="tabPinFacts">📌 图钉 / 未来催化可复算事实卡</button>
             <button class="tab-pill" id="tabBarAudit">🔍 K线底层合成日线核对表</button>
           </div>
           <span id="bandStatLabel" style="font-size:11.5px;color:#67e8f9;font-family:ui-monospace,Consolas,monospace;"></span>
         </div>
         <div id="drawerContent" style="color:var(--muted);">
-          点击上方画布中的任意一颗图钉（或开启 <b>[!] 异动</b> 图层后点击琥珀色徽章），这里将展示 100% 由固定 Python 算出的跳空、量比、前20周期 P10~P90 参考带与新闻时间戳核对。
+          点击上方画布中的历史 <b>[E]/[S]/[D]/[!]</b> 图钉或右侧水平延伸轨上的未来 <b>[◆]/[◇]</b> 催化节点，即可在此核对客观量价事实与原文证据链。
         </div>
       </div>
     </div>
@@ -296,20 +306,21 @@
           <span>🤖 Visualize Copilot</span>
           <span style="font-size:11px;color:#6ee7b7;font-weight:500;">Agent 1.0</span>
         </div>
-        <button class="btn" id="btnReAsk" style="padding:3px 8px;font-size:11.5px;">⚡ 重新归因当前图钉</button>
+        <button class="btn" id="btnReAsk" style="padding:3px 8px;font-size:11.5px;">⚡ 重新归因当前节点</button>
       </div>
       <div class="trace-bar" id="traceBar">
-        🔍 待命：请点击左图任意图钉（推荐试试 [E] 08-27 或点亮 [!] 后点 11-05 测防倒果为因！）
+        🔍 待命：左拖点历史 [E]/[!] 查防倒果为因，右拖点未来 [◆GTC大会] 看前瞻推演！
       </div>
       <div class="copilot-body" id="copilotOutput">
         <div style="color:var(--muted);font-size:12.5px;">
-          <p style="margin-bottom:8px;">👋 欢迎来到 <b>Stage 02 人机协同看盘台</b>！</p>
-          <p style="margin-bottom:6px;">• <b>固定 Python 管算准</b>：左图所有 <code>E/S/D/!</code> 休市顺延、跳空百分比与前20日 <code>P10~P90</code> 成交量分位数带均由本地确定性代码计算，0 Token 消耗。</p>
-          <p style="margin-bottom:6px;">• <b>右侧 Agent 管挑刺</b>：点击任意一颗图钉，后端会先对比「公告时间 vs 异动起点」拦截事后找补，再流式输出归因与<b>「什么会改变这个判断？」</b>。</p>
+          <p style="margin-bottom:8px;">👋 欢迎体验 <b>过去走势 ⇄ 23/5 当下 ⇄ 未来催化同轴工作台</b>！</p>
+          <p style="margin-bottom:6px;">• <b>按住左键往右拖</b>：回看历史 <code>E/S/D/!</code> 图钉与前20日 <code>P10~P90</code> 量能参考带；</p>
+          <p style="margin-bottom:6px;">• <b>中间竖向呼吸阴影带</b>：联动美东挂钟实时指示 <code>23/5</code> 当前交易状态；</p>
+          <p style="margin-bottom:6px;">• <b>按住左键往左拖</b>：顺着青灰虚点水平轨查看未来重要催化（<code>◆</code>官宣定档 vs <code>◇</code>预期窗口），点击即可唤醒右侧 Agent 深度解读！</p>
         </div>
       </div>
       <div class="copilot-foot">
-        <div style="font-size:11px;color:var(--muted);">🎯 快速点选典型图钉体验（含跨休市顺延 & 盘中滞后新闻防倒果为因）：</div>
+        <div style="font-size:11px;color:var(--muted);">🎯 一键体验典型历史图钉与未来催化节点：</div>
         <div class="pin-quick-list" id="quickPinList"></div>
       </div>
     </aside>
@@ -359,13 +370,18 @@
       bars: [],
       pins: [],
       volumeBand: null,
+      liveSession: null,
+      futureHorizon: { anchor_price: 0, future_dates: [], events: [] },
       visibleCats: { E: true, S: true, D: false, '!': false },
       showVolBand: false,
+      viewStart: 0,
+      viewEnd: 100,
       selectedIdx: -1,
-      hoverIdx: -1,
+      hoverSlot: -1,
       selectedPin: null,
-      drawerMode: 'pin', // 'pin' | 'bar'
+      drawerMode: 'pin',
       pinHitBoxes: [],
+      dragState: null,
       presets: {},
       llmConfig: null,
       activeAbort: null,
@@ -419,24 +435,44 @@
       }
     }
 
+    function resetToHorizonWindow() {
+      const total = state.bars.length;
+      const futLen = (state.futureHorizon && state.futureHorizon.future_dates)
+        ? state.futureHorizon.future_dates.length
+        : 0;
+      const pastWindow = state.tf === '1D' ? Math.min(total, 56) : total;
+      state.viewStart = Math.max(0, total - pastWindow);
+      state.viewEnd = total + futLen;
+    }
+
     async function loadBars(keepSyncBadge = false) {
       const url = `/api/bars?symbol=${encodeURIComponent(state.symbol)}&tf=${encodeURIComponent(state.tf)}`;
-      document.getElementById('networkEcho').textContent = `📡 GET ${url} ──▶ SQLite ──▶ resampler + pin_detector`;
+      document.getElementById('networkEcho').textContent = `📡 GET ${url} ──▶ SQLite ──▶ resampler + pin_detector + future_horizon`;
       const res = await fetch(url);
       if (!res.ok) return;
       const data = await res.json();
       state.bars = data.bars || [];
       state.pins = data.pins || [];
       state.volumeBand = data.volume_band || null;
+      state.liveSession = data.live_session || null;
+      state.futureHorizon = data.future_horizon || { anchor_price: 0, future_dates: [], events: [] };
       state.selectedIdx = state.bars.length - 1;
 
+      if (state.liveSession) {
+        const pill = document.getElementById('liveSessionPill');
+        pill.textContent = `${state.liveSession.label_zh} · ${state.liveSession.et_clock}`;
+        pill.classList.toggle('paused', !state.liveSession.is_trading);
+      }
+
+      resetToHorizonWindow();
       updatePinCounts();
       renderQuickPinChips();
 
       const gapTxt = data.missing_days.length === 0 ? '缺口0天✓' : `缺口:${data.missing_days.join(',')}`;
+      const futCnt = (state.futureHorizon.events || []).length;
       const pinTxt = state.pins.length > 0
-        ? `图钉总计 ${state.pins.length} 颗 (默认亮 E/S ${data.default_pin_count || 0} 颗)`
-        : '⏳ 图钉待解锁 (完成 Step 2.1~2.3 后自动上屏)';
+        ? `历史图钉 ${state.pins.length} 颗 + 未来催化 ${futCnt} 项`
+        : '⏳ 图钉待解锁 (完成 Step 2.1~2.3 后自动点亮)';
       if (!keepSyncBadge) {
         document.getElementById('healthBadge').textContent =
           `${data.symbol} ${data.timeframe}: ${data.bar_count}根 | ${pinTxt} | ${gapTxt}`;
@@ -444,13 +480,14 @@
 
       if (state.volumeBand && state.volumeBand.evaluated_count > 0) {
         document.getElementById('bandStatLabel').textContent =
-          `📊 前${state.volumeBand.vol_window}周期 P10~P90 历史落带覆盖率: ${state.volumeBand.coverage_pct}% (理论简单基准 ${state.volumeBand.benchmark_pct}%)`;
+          `📊 前${state.volumeBand.vol_window}周期 P10~P90 落带覆盖率: ${state.volumeBand.coverage_pct}% (基准 ${state.volumeBand.benchmark_pct}%)`;
       } else {
         document.getElementById('bandStatLabel').textContent = '';
       }
 
+      const futEvents = state.futureHorizon.events || [];
       const defaultPins = state.pins.filter(p => state.visibleCats[p.category]);
-      state.selectedPin = defaultPins.length ? defaultPins[defaultPins.length - 1] : null;
+      state.selectedPin = futEvents.length ? futEvents[0] : (defaultPins[defaultPins.length - 1] || null);
       renderChart();
       renderDrawer();
     }
@@ -466,32 +503,46 @@
 
     function renderQuickPinChips() {
       const box = document.getElementById('quickPinList');
-      if (!state.pins.length) {
-        box.innerHTML = '<span style="font-size:11px;color:var(--muted);">完成 Step 2.3 后此处将列出精选图钉快捷入口</span>';
+      const futEvents = (state.futureHorizon && state.futureHorizon.events) || [];
+      if (!state.pins.length && !futEvents.length) {
+        box.innerHTML = '<span style="font-size:11px;color:var(--muted);">完成 Step 2.3 后此处将列出历史图钉与未来催化快捷入口</span>';
         return;
       }
       const picks = [];
       const ePin = state.pins.find(p => p.category === 'E' && p.bar_time.startsWith('2026-08')) || state.pins.find(p => p.category === 'E');
-      const dHoliday = state.pins.find(p => p.category === 'D' && p.bar_time === '2026-01-20') || state.pins.find(p => p.category === 'D');
-      const lateNews = state.pins.find(p => p.category === '!' && p.facts && p.facts.announcement_et > p.facts.move_start_et)
-        || state.pins.find(p => p.category === '!');
-      [ePin, dHoliday, lateNews].forEach(p => { if (p && !picks.includes(p)) picks.push(p); });
+      const lateNews = state.pins.find(p => p.category === '!' && p.facts && p.facts.announcement_et > p.facts.move_start_et);
+      const fut1 = futEvents[0];
+      const futExp = futEvents.find(f => f.confidence === 'EXPECTED') || futEvents[1];
+      [ePin, lateNews, fut1, futExp].forEach(p => { if (p && !picks.includes(p)) picks.push(p); });
 
       box.innerHTML = '';
       picks.forEach(p => {
         const chip = document.createElement('button');
         chip.className = 'pin-chip';
-        const tag = (p.facts && p.facts.announcement_et && p.facts.announcement_et > p.facts.move_start_et)
-          ? ' · 测防倒果为因'
-          : (p.bar_time === '2026-01-20' ? ' · 跨休市顺延' : '');
-        chip.textContent = `[${p.category}] ${p.bar_time}${tag}`;
-        chip.onclick = () => {
-          if (!state.visibleCats[p.category]) {
-            state.visibleCats[p.category] = true;
-            syncPinToggleButtons();
-          }
-          selectPinAndExplain(p);
-        };
+        if (p.is_future) {
+          chip.style.borderColor = p.confidence === 'CONFIRMED' ? '#38bdf8' : '#fbbf24';
+          chip.textContent = `${p.badge} 未来 ${p.raw_timestamp.slice(5)} ${p.title.slice(0, 8)}`;
+          chip.onclick = () => {
+            resetToHorizonWindow();
+            selectPinAndExplain(p);
+          };
+        } else {
+          const suffix = (p.facts && p.facts.announcement_et > p.facts.move_start_et) ? ' · 防倒果为因' : '';
+          chip.textContent = `[${p.category}] ${p.bar_time}${suffix}`;
+          chip.onclick = () => {
+            if (!state.visibleCats[p.category]) {
+              state.visibleCats[p.category] = true;
+              syncPinToggleButtons();
+            }
+            const bIdx = state.bars.findIndex(b => b.time === p.bar_time);
+            if (bIdx >= 0 && (bIdx < state.viewStart || bIdx >= state.viewEnd)) {
+              const span = state.viewEnd - state.viewStart;
+              state.viewStart = Math.max(0, bIdx - Math.floor(span / 2));
+              state.viewEnd = state.viewStart + span;
+            }
+            selectPinAndExplain(p, bIdx >= 0 ? bIdx : undefined);
+          };
+        }
         box.appendChild(chip);
       });
     }
@@ -526,22 +577,32 @@
 
       const bars = state.bars;
       if (!bars.length) return;
+      const futDates = (state.futureHorizon && state.futureHorizon.future_dates) || [];
+      const maxSlots = bars.length + futDates.length;
+      const vStart = Math.max(0, Math.min(state.viewStart, bars.length - 6));
+      const vEnd = Math.max(vStart + 10, Math.min(state.viewEnd, maxSlots));
+      const slotSpan = vEnd - vStart;
+
+      const visibleRealBars = bars.slice(vStart, Math.min(vEnd, bars.length));
+      if (!visibleRealBars.length) return;
+
       const padL = 16, padR = 68, padT = 56, padB = 24;
       const priceH = Math.floor((H - padT - padB) * 0.72);
       const volTop = padT + priceH + 12, volH = H - padB - volTop;
       const plotW = W - padL - padR;
 
-      let minP = Math.min(...bars.map(b => b.low));
-      let maxP = Math.max(...bars.map(b => b.high));
-      const mg = (maxP - minP) * 0.11 || 1; minP -= mg; maxP += mg;
-      const maxV = Math.max(...bars.map(b => b.volume)) || 1;
+      let minP = Math.min(...visibleRealBars.map(b => b.low));
+      let maxP = Math.max(...visibleRealBars.map(b => b.high));
+      const mg = (maxP - minP) * 0.14 || 2; minP -= mg; maxP += mg;
+      const maxV = Math.max(...visibleRealBars.map(b => b.volume)) || 1;
 
-      const xOf = i => padL + ((i + 0.5) / bars.length) * plotW;
+      const xOfAbs = absIdx => padL + ((absIdx - vStart + 0.5) / slotSpan) * plotW;
       const yOf = p => padT + (1 - (p - minP) / (maxP - minP)) * priceH;
       const yVolOf = v => volTop + volH - Math.min(1, v / maxV) * volH;
-      const barW = Math.max(2.2, Math.min(18, (plotW / bars.length) * 0.66));
-      state._plot = { padL, plotW, count: bars.length };
+      const barW = Math.max(2.2, Math.min(16, (plotW / slotSpan) * 0.66));
+      state._plot = { padL, plotW, vStart, vEnd, slotSpan, maxSlots };
 
+      // 价格网格
       ctx.strokeStyle = 'rgba(38, 52, 77, 0.55)';
       ctx.fillStyle = '#64748b';
       ctx.font = '11px ui-monospace, Consolas, monospace';
@@ -552,21 +613,23 @@
         ctx.fillText('$' + pv.toFixed(1), W - padR + 6, py + 4);
       }
 
-      // 量能 P10~P90 统计分位数参考带涂层（零黑盒、可回放落带率）
+      // 量能 P10~P90 统计分位数参考带
       if (state.showVolBand && state.volumeBand && Array.isArray(state.volumeBand.points)) {
         const pts = state.volumeBand.points;
         const validIndices = [];
-        pts.forEach((pt, idx) => { if (pt && idx < bars.length) validIndices.push(idx); });
+        for (let idx = vStart; idx < Math.min(vEnd, bars.length); idx++) {
+          if (pts[idx]) validIndices.push(idx);
+        }
         if (validIndices.length > 1) {
           ctx.save();
           ctx.beginPath();
           validIndices.forEach((idx, k) => {
-            const x = xOf(idx), y = yVolOf(pts[idx].p90_vol);
+            const x = xOfAbs(idx), y = yVolOf(pts[idx].p90_vol);
             if (k === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
           });
           for (let k = validIndices.length - 1; k >= 0; k--) {
             const idx = validIndices[k];
-            ctx.lineTo(xOf(idx), yVolOf(pts[idx].p10_vol));
+            ctx.lineTo(xOfAbs(idx), yVolOf(pts[idx].p10_vol));
           }
           ctx.closePath();
           ctx.fillStyle = 'rgba(34, 211, 238, 0.16)';
@@ -576,7 +639,7 @@
           ctx.setLineDash([3, 3]);
           ctx.beginPath();
           validIndices.forEach((idx, k) => {
-            const x = xOf(idx), y = yVolOf(pts[idx].p50_vol);
+            const x = xOfAbs(idx), y = yVolOf(pts[idx].p50_vol);
             if (k === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
           });
           ctx.stroke();
@@ -584,10 +647,12 @@
         }
       }
 
+      // 1) 过去区：绘制真实历史 K 线与成交量
       const barIndexByTime = {};
-      bars.forEach((b, i) => {
-        barIndexByTime[b.time] = i;
-        const cx = xOf(i), up = b.close >= b.open;
+      bars.forEach((b, i) => { barIndexByTime[b.time] = i; });
+      for (let i = vStart; i < Math.min(vEnd, bars.length); i++) {
+        const b = bars[i];
+        const cx = xOfAbs(i), up = b.close >= b.open;
         const col = up ? '#10b981' : '#ef4444';
         if (i === state.selectedIdx) {
           ctx.fillStyle = 'rgba(59, 130, 246, 0.14)';
@@ -601,18 +666,103 @@
         const vh = (b.volume / maxV) * volH;
         ctx.fillStyle = up ? 'rgba(16,185,129,0.45)' : 'rgba(239,68,68,0.45)';
         ctx.fillRect(cx - barW / 2, volTop + volH - vh, barW, vh);
-      });
+      }
 
-      // 绘制可见的 E / S / D / ! 图钉徽章（支持同柱多层垂直堆叠不遮挡）
+      // 2) 当下区（23/5 正在发生的交易时段竖向呼吸阴影带） + 3) 未来区（水平虚点参考轨 + 鱼骨催化节点）
+      const lastBarIdx = bars.length - 1;
+      if (lastBarIdx >= vStart && lastBarIdx < vEnd) {
+        const nowX = xOfAbs(lastBarIdx);
+        const lastClose = bars[lastBarIdx].close;
+        const railY = yOf(lastClose);
+        const bandW = Math.max(14, barW * 2.1);
+        const isTrading = state.liveSession ? state.liveSession.is_trading : true;
+
+        ctx.save();
+        ctx.fillStyle = isTrading ? 'rgba(16, 185, 129, 0.13)' : 'rgba(148, 163, 184, 0.12)';
+        ctx.fillRect(nowX - bandW / 2, padT - 10, bandW, H - padT - padB + 10);
+        ctx.strokeStyle = isTrading ? 'rgba(52, 211, 153, 0.8)' : 'rgba(148, 163, 184, 0.6)';
+        ctx.setLineDash([4, 3]);
+        ctx.beginPath();
+        ctx.moveTo(nowX + bandW / 2, padT - 10);
+        ctx.lineTo(nowX + bandW / 2, H - padB);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = isTrading ? '#6ee7b7' : '#cbd5e1';
+        ctx.font = 'bold 10.5px sans-serif';
+        ctx.fillText(isTrading ? '🟢 23/5 正在交易' : '⏸️ 清算/休市窗', Math.max(padL + 4, nowX - 40), padT - 13);
+
+        // 右侧未来催化水平延伸轨（严格区别于历史缺口与价格预测）
+        if (vEnd > bars.length) {
+          const railX1 = nowX + bandW / 2;
+          const railX2 = Math.min(W - padR, xOfAbs(vEnd - 1) + barW / 2);
+          ctx.fillStyle = 'rgba(14, 116, 144, 0.06)';
+          ctx.fillRect(railX1, padT, Math.max(0, railX2 - railX1), priceH);
+
+          ctx.strokeStyle = 'rgba(34, 211, 238, 0.85)';
+          ctx.lineWidth = 1.8;
+          ctx.setLineDash([7, 4, 2, 4]);
+          ctx.beginPath();
+          ctx.moveTo(railX1, railY);
+          ctx.lineTo(railX2, railY);
+          ctx.stroke();
+          ctx.setLineDash([]);
+
+          ctx.fillStyle = 'rgba(103, 232, 249, 0.85)';
+          ctx.font = '10.5px sans-serif';
+          ctx.fillText(`未来催化时间轴 ($${lastClose} 水平延伸 · 非价格预测)`, railX1 + 8, railY - 6);
+
+          const futEvents = (state.futureHorizon && state.futureHorizon.events) || [];
+          futEvents.forEach((fe, fOrder) => {
+            const absSlot = lastBarIdx + fe.future_slot_index;
+            if (absSlot >= vEnd) return;
+            const fx = xOfAbs(absSlot);
+            const dir = fe.lane === 'above' ? -1 : 1;
+            const tier = (fOrder % 4 >= 2) ? 58 : 34;
+            const stemY = railY + dir * tier;
+            const isConf = fe.confidence === 'CONFIRMED';
+            const col = isConf ? '#38bdf8' : '#fbbf24';
+            const isSelected = state.selectedPin && state.selectedPin.id === fe.id;
+
+            ctx.strokeStyle = col;
+            ctx.lineWidth = isSelected ? 1.8 : 1.2;
+            ctx.setLineDash(isConf ? [] : [3, 2]);
+            ctx.beginPath(); ctx.moveTo(fx, railY); ctx.lineTo(fx, stemY); ctx.stroke();
+            ctx.setLineDash([]);
+
+            ctx.fillStyle = isConf ? col : '#090d16';
+            ctx.beginPath(); ctx.arc(fx, railY, 4.2, 0, Math.PI * 2); ctx.fill();
+            ctx.strokeStyle = col; ctx.stroke();
+
+            const shortLabel = `${fe.raw_timestamp.slice(5)} ${fe.badge} ${fe.title.slice(0, 12)}`;
+            ctx.font = 'bold 10.5px sans-serif';
+            const tw = ctx.measureText(shortLabel).width + 12;
+            const bh = 19;
+            const bx = Math.min(W - padR - tw - 2, Math.max(railX1 + 3, fx - tw / 2));
+            const by = dir < 0 ? stemY - bh : stemY + 2;
+
+            ctx.fillStyle = isSelected ? col : 'rgba(15, 23, 42, 0.94)';
+            ctx.strokeStyle = col;
+            ctx.lineWidth = isSelected ? 2 : 1.2;
+            ctx.beginPath(); ctx.roundRect(bx, by, tw, bh, 4); ctx.fill(); ctx.stroke();
+
+            ctx.fillStyle = isSelected ? '#090d16' : (isConf ? '#bae6fd' : '#fde68a');
+            ctx.fillText(shortLabel, bx + 6, by + 13);
+            state.pinHitBoxes.push({ x: bx - 2, y: by - 2, w: tw + 4, h: bh + 4, pin: fe, barIdx: lastBarIdx });
+          });
+        }
+        ctx.restore();
+      }
+
+      // 4) 历史 E / S / D / ! 图钉徽章渲染（同柱多层堆叠）
       const stackCounter = {};
       const visiblePins = state.pins.filter(p => state.visibleCats[p.category]);
       visiblePins.forEach(pin => {
         const idx = barIndexByTime[pin.bar_time];
-        if (idx === undefined) return;
+        if (idx === undefined || idx < vStart || idx >= vEnd) return;
         const stackIdx = stackCounter[pin.bar_time] || 0;
         stackCounter[pin.bar_time] = stackIdx + 1;
 
-        const cx = xOf(idx);
+        const cx = xOfAbs(idx);
         const baseHighY = yOf(bars[idx].high);
         const bw = 18, bh = 16;
         const by = Math.max(8, baseHighY - 22 - stackIdx * 19);
@@ -644,20 +794,33 @@
         state.pinHitBoxes.push({ x: bx - 3, y: by - 3, w: bw + 6, h: bh + 6, pin, barIdx: idx });
       });
 
-      const step = Math.max(1, Math.floor(bars.length / 7));
+      // X 轴日期刻度（含未来交易日刻度）
+      const step = Math.max(1, Math.floor(slotSpan / 7));
       ctx.fillStyle = '#64748b';
       ctx.font = '11px ui-monospace, Consolas, monospace';
-      for (let i = 0; i < bars.length; i += step) {
-        ctx.fillText(bars[i].time.slice(2, 10), xOf(i) - 20, H - 6);
+      for (let s = vStart; s < vEnd; s += step) {
+        let dLabel = '';
+        if (s < bars.length) {
+          dLabel = bars[s].time.slice(2, 10);
+          ctx.fillStyle = '#64748b';
+        } else {
+          const fi = s - bars.length;
+          if (futDates[fi]) {
+            dLabel = futDates[fi].slice(2, 10) + '(未)';
+            ctx.fillStyle = '#22d3ee';
+          }
+        }
+        if (dLabel) ctx.fillText(dLabel, xOfAbs(s) - 22, H - 6);
       }
 
-      const focus = bars[state.hoverIdx >= 0 ? state.hoverIdx : state.selectedIdx];
+      const hoverBarIdx = (state.hoverSlot >= 0 && state.hoverSlot < bars.length) ? state.hoverSlot : state.selectedIdx;
+      const focus = bars[hoverBarIdx];
       if (focus) {
         document.getElementById('ohlcHud').innerHTML =
           `<b>${state.symbol} (${state.tf})</b> 定格:<span style="color:#93c5fd">${focus.time}</span> ` +
           `O:$${focus.open} H:$${focus.high} L:$${focus.low} C:<b>$${focus.close}</b> ` +
           `Vol:${focus.volume.toLocaleString()} ` +
-          `<span style="color:#22d3ee">[含 ${focus.bar_count || 1} 交易日 · 点图钉唤醒右侧 Agent]</span>`;
+          `<span style="color:#22d3ee">[按住左键左右拖看过去/未来 · 点徽章唤醒右侧 Agent]</span>`;
       }
     }
 
@@ -669,10 +832,42 @@
       if (state.drawerMode === 'pin') {
         const p = state.selectedPin;
         if (!p) {
-          box.innerHTML = '当前未选中图钉。完成 Step 2.3 后点击画布上的 <b>[E]/[S]/[D]/[!]</b> 图钉即可核对可复算事实卡！';
+          box.innerHTML = '当前未选中节点。完成 Step 2.3 后点击画布上的历史图钉或右侧未来催化路标即可核对事实卡！';
           return;
         }
         const f = p.facts || {};
+        if (p.is_future) {
+          const trackTxt = f.curation_track === 'deterministic_calendar'
+            ? '轨道A · 固定日历 0-Token 直通'
+            : '轨道B · CatalystCurator 子代理严选';
+          box.innerHTML = `
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px;">
+              <div>
+                <span style="display:inline-block;padding:1px 7px;border-radius:4px;background:${p.color};color:#090d16;font-weight:700;margin-right:6px;">${p.badge} 未来催化</span>
+                <b style="color:#f8fafc;">${escapeHtml(p.title)}</b>
+                <span style="margin-left:10px;font-size:11.5px;color:#67e8f9;">预计日期 ${p.raw_timestamp}（距最新 K 线 +${p.trading_days_away} 个交易日）</span>
+              </div>
+              <button class="btn active" id="btnAskFromCard" style="padding:3px 10px;font-size:12px;">🤖 让右侧 Agent 前瞻推演</button>
+            </div>
+            <div class="fact-grid">
+              <div class="fact-box">
+                <div class="fact-label">事件摘要</div>
+                <div class="fact-val" style="font-size:11.5px;font-weight:500;">${escapeHtml(p.summary)}</div>
+              </div>
+              <div class="fact-box">
+                <div class="fact-label">双轨策展来源 & 确定性分级</div>
+                <div class="fact-val" style="font-size:11.5px;color:#bae6fd;">${trackTxt}<br/>${escapeHtml(f.confidence || p.confidence)}</div>
+              </div>
+              <div class="fact-box">
+                <div class="fact-label">强制原文证据锁 (防日期幻觉)</div>
+                <div class="fact-val" style="font-size:11px;font-weight:500;color:#6ee7b7;">${escapeHtml(f.evidence_quote || '')}<br/><span style="color:#94a3b8">${escapeHtml(f.source_url || '')}</span></div>
+              </div>
+            </div>`;
+          const askBtn = document.getElementById('btnAskFromCard');
+          if (askBtn) askBtn.onclick = () => streamPinExplanation(p);
+          return;
+        }
+
         const rollNote = p.raw_timestamp !== p.bar_time
           ? `原始 ${p.raw_timestamp} ──▶ 顺延锚定 <b>${p.bar_time}</b>`
           : `当日直接锚定 <b>${p.bar_time}</b>`;
@@ -711,7 +906,6 @@
         return;
       }
 
-      // Stage 01 底层合成明细核对表（100% 保留）
       const bar = state.bars[state.selectedIdx];
       if (!bar) return;
       const src = bar.source_bars || [];
@@ -746,8 +940,8 @@
       const traceEl = document.getElementById('traceBar');
       const outEl = document.getElementById('copilotOutput');
       traceEl.className = 'trace-bar';
-      traceEl.textContent = `📡 POST /api/agent/pin-stream ──▶ 正在核验时间戳并唤醒右侧 Agent...`;
-      outEl.innerHTML = `<div style="color:#93c5fd;">⏳ 正在读取 <b>[${pin.category}] ${pin.bar_time}</b> 可复算事实并建立 SSE 流...</div>`;
+      traceEl.textContent = `📡 POST /api/agent/pin-stream ──▶ 正在核验时间线并唤醒右侧 Agent...`;
+      outEl.innerHTML = `<div style="color:#93c5fd;">⏳ 正在读取 <b>[${pin.badge}] ${pin.raw_timestamp}</b> 事实并建立 SSE 流...</div>`;
       document.getElementById('networkEcho').textContent =
         `📡 POST /api/agent/pin-stream (SSE text/event-stream) ──▶ llm_gateway.py`;
 
@@ -791,7 +985,7 @@
             if (evType === 'trace') {
               const guardTxt = payload.timing_guard_triggered
                 ? '⚠️ 防倒果为因时间锁已触发'
-                : '✅ 时间线顺向通过';
+                : '✅ 时间线核验通过';
               traceEl.className = payload.timing_guard_triggered ? 'trace-bar warn' : 'trace-bar';
               traceEl.textContent = `🤖 模式:${payload.mode === 'live_llm' ? payload.model : '免Key预览'} | ${guardTxt}`;
             } else if (evType === 'token') {
@@ -813,7 +1007,7 @@
       state.selectedPin = pin;
       if (barIdx !== undefined) {
         state.selectedIdx = barIdx;
-      } else {
+      } else if (!pin.is_future) {
         const foundIdx = state.bars.findIndex(b => b.time === pin.bar_time);
         if (foundIdx >= 0) state.selectedIdx = foundIdx;
       }
@@ -823,18 +1017,67 @@
       streamPinExplanation(pin);
     }
 
-    canvas.addEventListener('mousemove', e => {
+    // 鼠标按住左键左右拖拽漫游（过去 ⇄ 23/5 当下 ⇄ 未来水平轴）+ 滚轮缩放
+    canvas.addEventListener('mousedown', e => {
+      if (e.button !== 0 || !state._plot) return;
+      state.dragState = {
+        startX: e.clientX,
+        moved: false,
+        origStart: state.viewStart,
+        origEnd: state.viewEnd,
+      };
+    });
+
+    window.addEventListener('mousemove', e => {
       if (!state._plot) return;
+      if (state.dragState) {
+        const dx = e.clientX - state.dragState.startX;
+        if (Math.abs(dx) > 4) state.dragState.moved = true;
+        const shift = Math.round((-dx / state._plot.plotW) * state._plot.slotSpan);
+        const span = state.dragState.origEnd - state.dragState.origStart;
+        const ns = Math.max(0, Math.min(state._plot.maxSlots - span, state.dragState.origStart + shift));
+        state.viewStart = ns;
+        state.viewEnd = ns + span;
+        renderChart();
+        return;
+      }
       const r = canvas.getBoundingClientRect();
-      const mx = e.clientX - r.left;
-      const idx = Math.floor(((mx - state._plot.padL) / state._plot.plotW) * state._plot.count);
-      if (idx >= 0 && idx < state.bars.length && idx !== state.hoverIdx) {
-        state.hoverIdx = idx;
+      const mx = e.clientX - r.left, my = e.clientY - r.top;
+      if (mx < 0 || mx > r.width || my < 0 || my > r.height) return;
+      const slot = state._plot.vStart + Math.floor(((mx - state._plot.padL) / state._plot.plotW) * state._plot.slotSpan);
+      if (slot !== state.hoverSlot) {
+        state.hoverSlot = slot;
         renderChart();
       }
     });
 
+    window.addEventListener('mouseup', () => {
+      if (state.dragState) {
+        const wasMoved = state.dragState.moved;
+        state.dragState = null;
+        state._suppressClick = wasMoved;
+      }
+    });
+
+    canvas.addEventListener('wheel', e => {
+      if (!state._plot) return;
+      e.preventDefault();
+      const r = canvas.getBoundingClientRect();
+      const ratio = Math.max(0, Math.min(1, (e.clientX - r.left - state._plot.padL) / state._plot.plotW));
+      const curSpan = state.viewEnd - state.viewStart;
+      const factor = e.deltaY > 0 ? 1.18 : 0.84;
+      const newSpan = Math.max(20, Math.min(state._plot.maxSlots, Math.round(curSpan * factor)));
+      const anchor = state.viewStart + ratio * curSpan;
+      let ns = Math.max(0, Math.round(anchor - ratio * newSpan));
+      let ne = Math.min(state._plot.maxSlots, ns + newSpan);
+      ns = Math.max(0, ne - newSpan);
+      state.viewStart = ns;
+      state.viewEnd = ne;
+      renderChart();
+    }, { passive: false });
+
     canvas.addEventListener('click', e => {
+      if (state._suppressClick) { state._suppressClick = false; return; }
       const r = canvas.getBoundingClientRect();
       const mx = e.clientX - r.left, my = e.clientY - r.top;
       const hit = state.pinHitBoxes.find(b => mx >= b.x && mx <= b.x + b.w && my >= b.y && my <= b.y + b.h);
@@ -842,11 +1085,8 @@
         selectPinAndExplain(hit.pin, hit.barIdx);
         return;
       }
-      if (state.hoverIdx >= 0) {
-        state.selectedIdx = state.hoverIdx;
-        const barTime = state.bars[state.selectedIdx].time;
-        const barPin = state.pins.find(p => state.visibleCats[p.category] && p.bar_time === barTime);
-        if (barPin) state.selectedPin = barPin;
+      if (state.hoverSlot >= 0 && state.hoverSlot < state.bars.length) {
+        state.selectedIdx = state.hoverSlot;
         state.drawerMode = 'bar';
         renderChart();
         renderDrawer();
@@ -893,13 +1133,22 @@
       e.currentTarget.classList.toggle('on', state.showVolBand);
       renderChart();
     };
+    document.getElementById('btnHorizonView').onclick = () => {
+      resetToHorizonWindow();
+      renderChart();
+    };
+    document.getElementById('btnFullHistory').onclick = () => {
+      const futLen = (state.futureHorizon && state.futureHorizon.future_dates) ? state.futureHorizon.future_dates.length : 0;
+      state.viewStart = 0;
+      state.viewEnd = state.bars.length + futLen;
+      renderChart();
+    };
 
     document.getElementById('tabPinFacts').onclick = () => { state.drawerMode = 'pin'; renderDrawer(); };
     document.getElementById('tabBarAudit').onclick = () => { state.drawerMode = 'bar'; renderDrawer(); };
     document.getElementById('btnReAsk').onclick = () => { if (state.selectedPin) streamPinExplanation(state.selectedPin); };
     document.getElementById('btnSync').onclick = syncNow;
 
-    // 🔑 连接中心交互
     document.getElementById('btnOpenVault').onclick = async () => {
       await loadVaultStatus();
       const cfg = state.llmConfig || {};

@@ -77,7 +77,7 @@ def prepare_pin_attribution_messages(pin: dict[str, Any]) -> list[dict[str, str]
     """在发往大模型前，先由固定 Python 核验新闻时间先后，再组装 [system, user] 消息列表.
 
     🔗 全链路位置：
-      • 谁触发我：你在左图点击任意 [E]/[S]/[D]/[!] 图钉 -> POST /api/agent/pin-stream -> stream_pin_attribution() 调用我；
+      • 谁触发我：你在左图点击任意历史 [E]/[S]/[D]/[!] 图钉或未来 [◆]/[◇] 催化节点 -> POST /api/agent/pin-stream 调用我；
       • 上游传什么进来：当前点击的图钉字典 pin（内含可复算量价 facts、异动起点 move_start_et 与公告时间 announcement_et）；
       • 我的返回值交给谁：返回标准大模型对话列表 [{"role": "system", ...}, {"role": "user", ...}] 推给 DeepSeek / Qwen 流式输出！
     """
@@ -116,6 +116,17 @@ def prepare_pin_attribution_messages(pin: dict[str, Any]) -> list[dict[str, str]
 def _build_local_preview_chunks(pin: dict[str, Any], timing_late: bool) -> list[str]:
     """未配置付费 Key 时提供的透明本地确定性归因预览流（严格遵循同一三段结构）."""
     facts = pin.get("facts") or {}
+    if facts.get("is_future_catalyst"):
+        track_zh = "固定日历 0-Token 直通" if facts.get("curation_track") == "deterministic_calendar" else "CatalystCurator 子代理严选"
+        return [
+            "> 💡 *当前为免 Key 本地前瞻预览流；点击右上角 `🔑 连接中心` 填入 DeepSeek / Qwen Key 即可切换真大模型推演！*\n\n",
+            f"### 1. 量价与复权客观事实\n- 前瞻路标 `{pin.get('raw_timestamp')}`（距最新 K 线约 `{facts.get('trading_days_away')}` 个交易日）：**{pin.get('badge')} {pin.get('title')}**。\n- 策展来源：`{track_zh}` | 确定性分级：`{facts.get('confidence')}` | 证据出处：`{facts.get('source_url')}`。\n\n",
+            f"### 2. 催化归因与时间线核验\n- {pin.get('summary')}\n- ⚠️ **风控空间提示**：若你的买前计划持仓窗口（如 `T+5`）横跨该节点，需警惕事件前后流动性跳空导致常规止损单滑点。\n\n",
+            "### 什么会改变这个判断？\n"
+            "- **日程证伪**：若公司 IR 或国会委员会发布改期公告（由 `◇预期` 转为延期或取消），该窗口波动溢价将提前消退。\n"
+            "- **量价证伪**：若事件落地前已连续放量突破前20日 P90 量能带上沿，需防范“买预期、卖事实（Sell the News）”反转。",
+        ]
+
     ann_et = facts.get("announcement_et") or "无关联盘中公告时间戳"
     start_et = facts.get("move_start_et") or f"{pin.get('bar_time')} 09:30 ET"
     causal_line = (

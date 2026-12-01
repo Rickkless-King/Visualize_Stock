@@ -17,12 +17,17 @@ from fastapi.responses import FileResponse, StreamingResponse
 import httpx
 from pydantic import BaseModel
 
-from engine.pin_detector import build_all_pins, compute_volume_band_series
+from engine.pin_detector import (
+    build_all_pins,
+    build_future_horizon,
+    compute_volume_band_series,
+)
 from engine.resampler import SUPPORTED_TIMEFRAMES, resample_bars
 from providers.llm_gateway import format_sse_event, stream_pin_attribution
 from providers.us_equity import (
     fetch_daily_bars,
     get_corporate_events,
+    get_live_session_status,
     normalize_symbol,
 )
 from storage.bars_store import (
@@ -99,23 +104,19 @@ def create_app(
         bars=resample_bars(daily_bars,tf)
         missing_days=find_missing_weekdays(daily_bars)
 
+        events = get_corporate_events(norm_sym)
+        future_horizon = build_future_horizon(norm_sym, bars, events, horizon_slots=24 if tf == "1D" else 8)
+
         # -----------------------------------------------------------------
-        # 🌱 Step 2.3 温柔填空（仅需写 4~5 行代码，把 E/S/D/! 图钉与量能带挂上真网页！）
+        # 🌱 Step 2.3 温柔填空（仅需把下方 3 行默认空值替换成 3~4 行真实调用，让历史 E/S/D/! 图钉与量能带上屏！）
         #
         # 🔗 全链路位置：
-        #   • 谁触发我：浏览器加载画布、切换『日线/周线/月线/季线』或切换『NVDA / AAPL』按钮；
-        #   • 上游已就绪：norm_sym（如 'US:NVDA'）与你刚重采样好的当前周期 bars 列表；
-        #   • 下游交给谁：塞进下方 return 字典发给 index.html，自动渲染默认亮 E/S、按需亮 D/! 与 P10~P90 量能带！
-        #
-        # 🎬 两条真数据慢动作预期：
-        #   • 当 tf='1D'：build_all_pins 返回 22 颗图钉（其中 E 财报 3 颗 + S 拆股 1 颗 default_visible=True，所以 default_pin_count=4）；
-        #   • 当 tf='1W'：同一批公司事件无需改代码，自动顺延吸附到对应周 K 线的周五定格日上！
-        #
-        # ✍️ 温暖中文分步提示（把下面 3 行空壳默认值替换成这 4 行即可）：
-        #   1) 取公司事件台账：events = get_corporate_events(norm_sym)
-        #   2) 组装全部图钉：  pins = build_all_pins(norm_sym, bars, events)
-        #   3) 算量能参考带：  volume_band = compute_volume_band_series(bars)
-        #   4) 统计默认显隐数：default_pin_count = sum(1 for p in pins if p["default_visible"])
+        #   • 谁触发我：浏览器加载画布、切换『日线/周线/月线/季线』或切换『NVDA / AAPL』；
+        #   • 上面已帮你取好 events 台账并点亮了右侧『未来催化水平延伸轨 future_horizon』；
+        #   • 你只需调用你写好的图钉与量能带引擎，替换下面 3 行空壳默认值：
+        #       1) pins = build_all_pins(norm_sym, bars, events)
+        #       2) volume_band = compute_volume_band_series(bars)
+        #       3) default_pin_count = sum(1 for p in pins if p["default_visible"])
         # -----------------------------------------------------------------
         pins: list[dict[str, Any]] = []
         volume_band: dict[str, Any] = {}
@@ -132,6 +133,8 @@ def create_app(
             "pins": pins,
             "default_pin_count": default_pin_count,
             "volume_band": volume_band,
+            "live_session": get_live_session_status(),
+            "future_horizon": future_horizon,
         }
 
     @app.get("/api/llm/config")

@@ -12,6 +12,8 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from typing import Any
 
+from storage.bars_store import US_MARKET_HOLIDAYS
+
 BarDict = dict[str, Any]
 PinDict = dict[str, Any]
 
@@ -207,7 +209,7 @@ def snap_pin_to_bar(
     🔗 全链路位置：
       • 谁触发我：你在网页切换『日线 / 周线 / 月线』时 -> server.py -> build_all_pins() 逐颗调用我；
       • 上游传什么进来：event_date（如周五 '2026-01-16'）、已按时间升序排好的 bars 列表、after_close（是否盘后发布）；
-      • 我的返回值交给谁：返回对齐后的真实 K 线日期字符串（如 '2026-01-20'）给 make_pin() 画上画布；若事件在未来尚未发生则返回 None 自动过滤！
+      • 我的返回值交给谁：已发生事件返回对齐后的 K 线日期（如 '2026-01-20'）画上历史 K 线；未来未发生事件返回 None（绝不倒贴回历史 K 线，由右侧未来催化水平轨专门承接）！
     """
     if not bars:
         return None
@@ -232,7 +234,7 @@ def snap_pin_to_bar(
     # • 第 1 轮循环拿出 '2026-01-16'：判断 bar["time"] >= target_date -> '2026-01-16' >= '2026-01-17' 为 False，不进 if，继续下一轮；
     # • 第 2 轮循环拿出 '2026-01-20'：判断 bar["time"] >= target_date -> '2026-01-20' >= '2026-01-17' 为 True！
     #   当场执行 return bar["time"] -> 精准返回 '2026-01-20'（自动跨过周末 + 周一法定假日！）；
-    # • 如果整个 for 循环全跑完了都没找到（比如 2026-12-20 的未来预告），在循环外顶格 return None。
+    # • 如果整个 for 循环全跑完了都没找到（比如 2026-12-20 的未来事件），在循环外顶格 return None。
     #
     # ✍️ 温暖中文分步提示（共 4 行，删掉下方 NotImplementedError 后填入）：
     #   1) 写 for bar in bars: 按顺序拿出每一根 K 线字典；
@@ -365,3 +367,126 @@ def build_all_pins(
         pins,
         key=lambda p: (p["bar_time"], CATEGORY_SORT_ORDER.get(p["category"], 9)),
     )
+
+
+# =====================================================================
+# 积木 4（v2.4 同轴前瞻扩展）：未来催化水平鱼骨轨组装器与双轨策展硬门禁
+# =====================================================================
+ALLOWED_FUTURE_CATEGORIES = {"E", "S", "D", "C", "I", "H", "M"}
+MAX_FUTURE_CATALYSTS_30D = 5
+
+
+def generate_future_trading_days(
+    last_bar_date: str,
+    slot_count: int = 24,
+    holidays: set[str] | None = None,
+) -> list[str]:
+    """从最后一根真实日线往后推算未来 N 个有效美股交易日（自动跳过周末与 NYSE 法定休市日）."""
+    known_holidays = US_MARKET_HOLIDAYS if holidays is None else holidays
+    cur = datetime.strptime(last_bar_date, "%Y-%m-%d").date()
+    future_days: list[str] = []
+    while len(future_days) < slot_count:
+        cur += timedelta(days=1)
+        d_str = cur.strftime("%Y-%m-%d")
+        if cur.weekday() < 5 and d_str not in known_holidays:
+            future_days.append(d_str)
+    return future_days
+
+
+def build_future_horizon(
+    symbol: str,
+    bars: list[BarDict],
+    corporate_events: dict[str, list[dict[str, Any]]] | None = None,
+    horizon_slots: int = 24,
+    holidays: set[str] | None = None,
+) -> dict[str, Any]:
+    """将尚未发生的未来重磅催化投影至右侧水平虚点参考轨（严格执行四类白名单、证据链接与密度上限）."""
+    if not bars:
+        return {"anchor_price": 0.0, "future_dates": [], "events": []}
+
+    last_bar = bars[-1]
+    last_date = last_bar["time"]
+    anchor_price = float(last_bar["close"])
+    future_dates = generate_future_trading_days(last_date, slot_count=horizon_slots, holidays=holidays)
+    ev_bundle = corporate_events or {}
+
+    candidates: list[dict[str, Any]] = []
+    # 轨道 A：固定日历直通（snap_pin_to_bar 返回 None 的未来财报/拆股/分红自动分流至此）
+    for cat in ("earnings", "splits", "dividends"):
+        cat_badge = {"earnings": "E", "splits": "S", "dividends": "D"}[cat]
+        for item in ev_bundle.get(cat, []):
+            if item["date"] > last_date:
+                candidates.append(
+                    {
+                        "date": item["date"],
+                        "category": cat_badge,
+                        "confidence": "CONFIRMED",
+                        "curation_track": "deterministic_calendar",
+                        "title": item["title"],
+                        "summary": item.get("summary", ""),
+                        "source_url": item.get("source_url", "https://www.sec.gov/edgar"),
+                        "evidence_quote": item.get("evidence_quote", "Scheduled Corporate Action Calendar"),
+                    }
+                )
+
+    # 轨道 B：CatalystCurator 子代理严选事件（硬门禁：必须命中白名单类别 + 必填原文链接防日期幻觉）
+    for item in ev_bundle.get("future_catalysts", []):
+        if item.get("date", "") <= last_date:
+            continue
+        if item.get("category") not in ALLOWED_FUTURE_CATEGORIES:
+            continue
+        if not str(item.get("source_url", "")).strip():
+            continue
+        candidates.append(dict(item))
+
+    candidates.sort(key=lambda x: x["date"])
+    # 密度硬上限：未来窗口最多保留前 5 条高影响事件，杜绝公关稿刷成“牛皮癣”
+    curated = candidates[:MAX_FUTURE_CATALYSTS_30D]
+
+    projected: list[dict[str, Any]] = []
+    for idx, ev in enumerate(curated):
+        slot_idx = next((i + 1 for i, d in enumerate(future_dates) if d >= ev["date"]), None)
+        if slot_idx is None:
+            continue
+        is_confirmed = ev.get("confidence", "CONFIRMED") == "CONFIRMED"
+        badge = "◆" if is_confirmed else "◇"
+        lane = "above" if idx % 2 == 0 else "below"
+        clean_sym = symbol.replace(":", "_").lower()
+        clean_dt = ev["date"].replace("-", "")
+        projected.append(
+            {
+                "id": f"fut_{clean_sym}_{clean_dt}_{ev['category'].lower()}",
+                "symbol": symbol,
+                "raw_timestamp": ev["date"],
+                "bar_time": future_dates[slot_idx - 1],
+                "future_slot_index": slot_idx,
+                "trading_days_away": slot_idx,
+                "category": ev["category"],
+                "badge": badge,
+                "is_future": True,
+                "confidence": "CONFIRMED" if is_confirmed else "EXPECTED",
+                "curation_track": ev.get("curation_track", "deterministic_calendar"),
+                "lane": lane,
+                "color": "#38bdf8" if is_confirmed else "#fbbf24",
+                "title": ev["title"],
+                "summary": ev.get("summary", ""),
+                "facts": {
+                    "is_future_catalyst": True,
+                    "event_date": ev["date"],
+                    "trading_days_away": slot_idx,
+                    "anchor_price_ref": anchor_price,
+                    "confidence": "CONFIRMED (官宣定档)" if is_confirmed else "EXPECTED (预期窗口)",
+                    "curation_track": ev.get("curation_track", "deterministic_calendar"),
+                    "source_url": ev.get("source_url", ""),
+                    "evidence_quote": ev.get("evidence_quote", ""),
+                    "adj_basis": "未来催化水平时间轴 · 非价格预测",
+                },
+            }
+        )
+
+    return {
+        "anchor_price": anchor_price,
+        "last_bar_time": last_date,
+        "future_dates": future_dates,
+        "events": projected,
+    }
