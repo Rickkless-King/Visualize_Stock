@@ -1,0 +1,236 @@
+"""Stage 02 · 右侧 Agent 1.0 模型网关：《异动归因剧本》、防倒果为因时间锁与 SSE 流式推送.
+
+设计铁律（对齐 docs/ARCHITECTURE.md 与 docs/PRODUCT_VISION.md）：
+1. 固定代码先审时间戳，大模型后写归因：Python 必须先硬核对比「公告发布时间 announcement_et」与「价格异动起点 move_start_et」；若公告晚于下跌/异动起点，强制注入防倒果为因警告，严禁事后强行找补。
+2. 强制反向泼冷水：每次图钉归因底部固定要求输出「什么会改变这个判断？」（可证伪条件），严禁喊单荐股。
+3. 开箱即用 + BYOK 无缝升舱：填入 DeepSeek / Qwen / OpenAI 兼容 Key 后走真实大模型流式推理；未填 Key 时提供透明标注的本地确定性规则预览流，确保零门槛可体验。
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+import json
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+PRIVATE_PLAYBOOK_PATH = (
+    Path(__file__).resolve().parents[2] / "skills" / "private" / "pin_attribution.md"
+)
+
+BASE_ATTRIBUTION_SYSTEM_PROMPT = """你是 Visualize_Stock 右侧坐镇的理性投研风控助手（Copilot Agent 1.0）。
+请严格遵守以下四条铁律解读用户点击的 K 线事件图钉：
+1. 【零幻觉算术】：所有跳空幅度、成交量、前20周期均量及 P10~P90 参考带数字必须 100% 引用输入卡片中的客观事实，严禁自行编造价格或财务数字。
+2. 【严防倒果为因】：仔细核查系统传入的「时间线核验结论」。若公告/传闻发布时间晚于价格异动起点，必须第一句明确指出“单凭该晚点消息无法解释前半段走势”，拒绝事后诸葛亮式强行归因。
+3. 【严禁荐股喊单】：绝不给出“建议买入/抄底/加仓”指令，只做客观量价结构与事件催化拆解。
+4. 【强制证伪收尾】：回答末尾必须固定使用小标题「### 什么会改变这个判断？」，给出 2 条具体、可观察的后续量价或基本面证伪条件。"""
+
+
+def get_attribution_system_prompt() -> str:
+    """加载系统级归因提示词（若本地私密目录存有深度剧本则自动挂载，公开仓保持轻量干净）."""
+    if PRIVATE_PLAYBOOK_PATH.exists():
+        extra = PRIVATE_PLAYBOOK_PATH.read_text(encoding="utf-8").strip()
+        if extra:
+            return f"{BASE_ATTRIBUTION_SYSTEM_PROMPT}\n\n{extra}"
+    return BASE_ATTRIBUTION_SYSTEM_PROMPT
+
+
+def normalize_et_timestamp(ts_text: str) -> str:
+    """将 'YYYY-MM-DD HH:MM ET' 规范化为可安全按字典序比较的统一格式."""
+    clean = (ts_text or "").strip()
+    if not clean:
+        return ""
+    parts = clean.replace("ET", "").strip().split()
+    if len(parts) == 2 and ":" in parts[1]:
+        hh, mm = parts[1].split(":", 1)
+        return f"{parts[0]} {int(hh):02d}:{int(mm):02d} ET"
+    return clean
+
+
+def build_pin_prompt_body(
+    pin: dict[str, Any],
+    timing_note: str,
+    falsify_heading: str = "什么会改变这个判断？",
+) -> str:
+    """将图钉客观事实与 Python 时间线核验结论拼装成结构化用户提问文本."""
+    facts = pin.get("facts") or {}
+    facts_json = json.dumps(facts, ensure_ascii=False, indent=2)
+    return (
+        f"请解读以下 K 线图钉事件：\n"
+        f"- 标的：{pin.get('symbol')} | 图钉类别：[{pin.get('category')}] | 锚定 K 线：{pin.get('bar_time')}\n"
+        f"- 原始事件日期：{pin.get('raw_timestamp')} | 标题：{pin.get('title')}\n"
+        f"- 摘要：{pin.get('summary')}\n"
+        f"- Python 时间线硬核验结论：{timing_note}\n"
+        f"- 可复算客观量价事实 JSON：\n{facts_json}\n\n"
+        f"请按以下三段精炼输出（总字数控制在 260 字以内）：\n"
+        f"### 1. 量价与复权客观事实\n"
+        f"### 2. 催化归因与时间线核验\n"
+        f"### {falsify_heading}\n"
+    )
+
+
+# =====================================================================
+# Step 2.4 核心关卡：核对「公告时间 vs 异动起点」防倒果为因 + 组装剧本消息
+# =====================================================================
+def prepare_pin_attribution_messages(pin: dict[str, Any]) -> list[dict[str, str]]:
+    """在发往大模型前，先由固定 Python 核验新闻时间先后，再组装 [system, user] 消息列表.
+
+    🔗 全链路位置：
+      • 谁触发我：你在左图点击任意 [E]/[S]/[D]/[!] 图钉 -> POST /api/agent/pin-stream -> stream_pin_attribution() 调用我；
+      • 上游传什么进来：当前点击的图钉字典 pin（内含可复算量价 facts、异动起点 move_start_et 与公告时间 announcement_et）；
+      • 我的返回值交给谁：返回标准大模型对话列表 [{"role": "system", ...}, {"role": "user", ...}] 推给 DeepSeek / Qwen 流式输出！
+    """
+    facts = pin.get("facts") or {}
+    move_start_et = normalize_et_timestamp(str(facts.get("move_start_et", "")))
+    announcement_et = normalize_et_timestamp(str(facts.get("announcement_et", "")))
+    system_prompt = get_attribution_system_prompt()
+
+    # -----------------------------------------------------------------
+    # 🌱 Step 2.4 温柔填空（仅需写 6 行代码，亲手唤醒右侧真 Agent 并锁上防事后诸葛亮门禁！）
+    #
+    # 🎬 两条真数据慢动作回放：
+    # • 案例 A（'2026-08-27' 财报跳空）：announcement_et='2026-08-26 16:20 ET'，move_start_et='2026-08-27 09:30 ET'
+    #   -> 公告在前一晚盘后，早于次日开盘异动，announcement_et > move_start_et 为 False -> 走 else（顺向因果通过！）
+    # • 案例 B（'2026-11-05' 放量大跌）：move_start_et='2026-11-05 09:30 ET'，announcement_et='2026-11-05 14:45 ET'
+    #   -> 早盘 09:30 就开始放量下跌，午后 14:45 才出卖方简报！announcement_et > move_start_et 为 True！
+    #   -> 触发防倒果为因预警，强制提醒右侧 Agent“单凭该午后消息无法解释早盘前半段下跌”！
+    #
+    # ✍️ 温暖中文分步提示（删掉下方 NotImplementedError 后填入）：
+    #   1) 判断两者非空且公告晚于异动起点：
+    #      if announcement_et and move_start_et and announcement_et > move_start_et:
+    #   2) 缩进写预警结论：
+    #          timing_note = f"⚠️ 防倒果为因预警：公告发布({announcement_et})晚于异动起点({move_start_et})，单凭该公告无法解释前半段走势！"
+    #   3) 否则分支：
+    #      else:
+    #   4) 缩进写通过结论：
+    #          timing_note = "✅ 时间线核验通过：未发现盘中滞后消息强行解释早盘异动。"
+    #   5) 调现成拼装器固定附带证伪之问：
+    #      user_content = build_pin_prompt_body(pin, timing_note, falsify_heading="什么会改变这个判断？")
+    #   6) 返回标准双角色消息列表：
+    #      return [{"role": "system", "content": system_prompt}, {"role": "user", "content": user_content}]
+    # -----------------------------------------------------------------
+    raise NotImplementedError("请完成 Step 2.4：补全 llm_gateway.py 中的 prepare_pin_attribution_messages()（仅 6 行）")
+
+
+def _build_local_preview_chunks(pin: dict[str, Any], timing_late: bool) -> list[str]:
+    """未配置付费 Key 时提供的透明本地确定性归因预览流（严格遵循同一三段结构）."""
+    facts = pin.get("facts") or {}
+    ann_et = facts.get("announcement_et") or "无关联盘中公告时间戳"
+    start_et = facts.get("move_start_et") or f"{pin.get('bar_time')} 09:30 ET"
+    causal_line = (
+        f"⚠️ **防倒果为因拦截生效**：关联消息发布于 `{ann_et}`，晚于价格异动起点 `{start_et}`！"
+        f"单凭该午后/尾盘消息**无法解释早盘开启的前半段波动**，前半段更可能源于开盘机构调仓或板块共振。\n\n"
+        if timing_late
+        else f"✅ **时间线核验通过**：事件披露时间（`{ann_et}`）早于或同步于交易反应起点（`{start_et}`），满足顺向因果关系。\n\n"
+    )
+
+    vol_txt = ""
+    if "p10_vol_20d" in facts and "p90_vol_20d" in facts:
+        vol_txt = (
+            f"当日成交量 `{facts['volume']:,}`（前20周期均量 `{facts['avg_vol_20d']:,}`，量比 `{facts['vol_ratio']}x`），"
+            f"对比前20周期 P10~P90 参考带 `{facts['p10_vol_20d']:,} ~ {facts['p90_vol_20d']:,}`"
+            f"（历史覆盖率 `{facts['band_coverage_pct']}%`）。"
+        )
+    else:
+        vol_txt = f"{pin.get('summary', '')}（复权口径：{facts.get('adj_basis', '前复权')}）。"
+
+    return [
+        "> 💡 *当前为免 Key 本地规则预览流；点击右上角 `🔑 连接中心` 填入 DeepSeek / Qwen Key 即可无缝切换真大模型流式推理！*\n\n",
+        f"### 1. 量价与复权客观事实\n- 标的 `{pin.get('symbol')}` 在 `{pin.get('bar_time')}` 触发 **[{pin.get('category')}] {pin.get('title')}**。\n- {vol_txt}\n\n",
+        f"### 2. 催化归因与时间线核验\n- {causal_line}",
+        "### 什么会改变这个判断？\n"
+        "- **量价证伪**：若随后 2~3 个常规交易日（`16:00 ET` 收盘口径）反向吞没跳空缺口且成交量跌回 P50 中位线以下，则单日脉冲失效。\n"
+        "- **证据证伪**：若后续 SEC 8-K / 10-Q 正式文件披露更早的盘前实质性合同或指引变更，则需更新归因时间链。",
+    ]
+
+
+def iter_openai_compatible_tokens(
+    base_url: str,
+    api_key: str,
+    model: str,
+    messages: list[dict[str, str]],
+    transport: httpx.BaseTransport | None = None,
+) -> Iterator[str]:
+    """向 DeepSeek / Qwen / OpenAI 兼容接口发起标准流式请求，逐块产出增量文本."""
+    endpoint = f"{base_url.rstrip('/')}/chat/completions"
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+    }
+    payload = {
+        "model": model,
+        "messages": messages,
+        "temperature": 0.2,
+        "stream": True,
+    }
+    with httpx.Client(transport=transport, timeout=45.0) as client:
+        with client.stream("POST", endpoint, headers=headers, json=payload) as resp:
+            if resp.status_code >= 400:
+                body_preview = resp.read().decode("utf-8", errors="replace")[:240]
+                raise RuntimeError(f"模型接口返回 HTTP {resp.status_code}: {body_preview}")
+
+            for raw_line in resp.iter_lines():
+                line = raw_line.strip()
+                if not line or not line.startswith("data:"):
+                    continue
+                data_str = line[5:].strip()
+                if data_str == "[DONE]":
+                    break
+                packet = json.loads(data_str)
+                choices = packet.get("choices") or []
+                if not choices:
+                    continue
+                delta = choices[0].get("delta") or {}
+                piece = delta.get("content")
+                if piece:
+                    yield str(piece)
+
+
+def stream_pin_attribution(
+    pin: dict[str, Any],
+    llm_cfg: dict[str, Any],
+    transport: httpx.BaseTransport | None = None,
+) -> Iterator[dict[str, Any]]:
+    """统一产出图钉归因 SSE 事件字典序列：trace -> token* -> done."""
+    messages = prepare_pin_attribution_messages(pin)
+    timing_late = "防倒果为因预警" in messages[1]["content"]
+    raw_key = (llm_cfg.get("api_key") or "").strip()
+
+    yield {
+        "event": "trace",
+        "data": {
+            "mode": "live_llm" if raw_key else "local_preview",
+            "provider": llm_cfg.get("provider", "deepseek"),
+            "model": llm_cfg.get("model", "deepseek-chat") if raw_key else "local-rule-preview",
+            "playbook": "abnormal_gap_and_event_v1",
+            "timing_guard_triggered": timing_late,
+        },
+    }
+
+    if not raw_key:
+        for chunk in _build_local_preview_chunks(pin, timing_late=timing_late):
+            yield {"event": "token", "data": {"text": chunk}}
+        yield {"event": "done", "data": {"ok": True, "mode": "local_preview"}}
+        return
+
+    try:
+        for token in iter_openai_compatible_tokens(
+            base_url=llm_cfg["base_url"],
+            api_key=raw_key,
+            model=llm_cfg["model"],
+            messages=messages,
+            transport=transport,
+        ):
+            yield {"event": "token", "data": {"text": token}}
+        yield {"event": "done", "data": {"ok": True, "mode": "live_llm"}}
+    except Exception as exc:
+        yield {
+            "event": "error",
+            "data": {"message": f"调用大模型失败（请检查右上角 🔑 连接中心 Key 或网络）：{exc}"},
+        }
+
+
+def format_sse_event(event: str, data: dict[str, Any]) -> str:
+    """将事件名与字典编码为浏览器标准 SSE (Server-Sent Events) 帧文本."""
+    return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"

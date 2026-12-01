@@ -143,3 +143,142 @@ def fetch_daily_bars(
     with urllib.request.urlopen(req, timeout=10) as resp:
         payload = json.loads(resp.read().decode("utf-8"))
     return parse_yahoo_chart_payload(payload)
+
+
+# =====================================================================
+# Stage 02 新增：美股关键公司行动 (E / S / D) 与带时间戳新闻台账
+# =====================================================================
+SAMPLE_CORPORATE_EVENTS: dict[str, dict[str, list[dict[str, Any]]]] = {
+    "US:NVDA": {
+        "earnings": [
+            {
+                "date": "2026-02-25",
+                "after_close": True,
+                "published_et": "2026-02-25 16:20 ET",
+                "title": "FY26Q4 财报披露 (盘后)",
+                "summary": "数据中心业务维持高增，盘后发布自动顺延锚定至次日 02-26。复权口径：前复权。",
+            },
+            {
+                "date": "2026-08-26",
+                "after_close": True,
+                "published_et": "2026-08-26 16:20 ET",
+                "title": "FY27Q2 财报超预期 (盘后)",
+                "summary": "新一代机柜出货带动营收与指引双超预期，盘后发布顺延锚定至 08-27。复权口径：前复权。",
+            },
+            {
+                "date": "2026-11-19",
+                "after_close": True,
+                "published_et": "2026-11-19 16:20 ET",
+                "title": "FY27Q3 财报及毛利率指引 (盘后)",
+                "summary": "单季营收达标但短期毛利率指引趋于审慎，盘后发布顺延锚定至 11-20。复权口径：前复权。",
+            },
+            {
+                "date": "2026-12-20",
+                "after_close": True,
+                "published_et": "2026-12-20 16:20 ET",
+                "title": "未来财报预告占位 (尚未发生)",
+                "summary": "用于验证晚于最新 K 线的未来事件自动返回 None，绝不倒贴制造未来函数。",
+            },
+        ],
+        "splits": [
+            {
+                "date": "2026-06-08",
+                "after_close": False,
+                "published_et": "2026-06-08 08:00 ET",
+                "title": "拆股前复权连续性基准核验",
+                "summary": "延续 10拆1 前复权价格轴核验，确认历史 K 线无除权断层伪缺口。",
+            }
+        ],
+        "dividends": [
+            {
+                "date": "2026-01-16",
+                "after_close": True,
+                "published_et": "2026-01-16 17:10 ET",
+                "title": "季度派息登记公告 $0.01/股 (跨休市顺延)",
+                "summary": "周五盘后发布，跨越周末与 01-19 马丁路德金日休市，自动顺延锚定至周二 01-20。",
+            },
+            {
+                "date": "2026-06-11",
+                "after_close": False,
+                "published_et": "2026-06-11 08:30 ET",
+                "title": "季度现金除权除息 $0.01/股",
+                "summary": "常规季度现金派息日，前复权序列已平滑处理。",
+            },
+        ],
+        "news": [
+            {
+                "bar_time": "2026-08-27",
+                "move_start_et": "2026-08-27 09:30 ET",
+                "announcement_et": "2026-08-26 16:20 ET",
+                "announcement_title": "NVIDIA Form 8-K：FY27Q2 财报正式新闻稿",
+                "source": "SEC EDGAR 8-K",
+            },
+            {
+                "bar_time": "2026-11-05",
+                "move_start_et": "2026-11-05 09:30 ET",
+                "announcement_et": "2026-11-05 14:45 ET",
+                "announcement_title": "某机构午后简报称机柜散热组件排产节奏微调",
+                "source": "盘中卖方快讯",
+            },
+        ],
+    },
+    "US:AAPL": {
+        "earnings": [
+            {
+                "date": "2026-04-29",
+                "after_close": True,
+                "published_et": "2026-04-29 16:30 ET",
+                "title": "AAPL FY26Q2 财报披露 (盘后)",
+                "summary": "服务业务收入稳健增长，盘后发布顺延锚定至 04-30。复权口径：前复权。",
+            },
+            {
+                "date": "2026-07-30",
+                "after_close": True,
+                "published_et": "2026-07-30 16:30 ET",
+                "title": "AAPL FY26Q3 财报及指引 (盘后)",
+                "summary": "硬件换机节奏引发市场分歧，盘后发布顺延锚定至 07-31。复权口径：前复权。",
+            },
+        ],
+        "splits": [
+            {
+                "date": "2026-06-08",
+                "after_close": False,
+                "published_et": "2026-06-08 08:00 ET",
+                "title": "前复权价格轴连续性核验",
+                "summary": "历史拆股前复权口径一致，无除权断层伪跳空。",
+            }
+        ],
+        "dividends": [
+            {
+                "date": "2026-05-11",
+                "after_close": False,
+                "published_et": "2026-05-11 08:00 ET",
+                "title": "季度现金除息 $0.26/股",
+                "summary": "常规季度现金分红除息日。",
+            }
+        ],
+        "news": [
+            {
+                "bar_time": "2026-11-03",
+                "move_start_et": "2026-11-03 09:30 ET",
+                "announcement_et": "2026-11-03 15:10 ET",
+                "announcement_title": "尾盘渠道传闻称部分区域机型交付等待期缩短",
+                "source": "渠道跟踪简讯",
+            }
+        ],
+    },
+}
+
+
+def get_corporate_events(symbol: str) -> dict[str, list[dict[str, Any]]]:
+    """获取指定美股标的的财报(E)、拆股(S)、分红(D)及带精确美东时间戳的新闻台账."""
+    norm_sym, _ = normalize_symbol(symbol)
+    raw = SAMPLE_CORPORATE_EVENTS.get(norm_sym)
+    if not raw:
+        return {"earnings": [], "splits": [], "dividends": [], "news": []}
+    return {
+        "earnings": [dict(item) for item in raw.get("earnings", [])],
+        "splits": [dict(item) for item in raw.get("splits", [])],
+        "dividends": [dict(item) for item in raw.get("dividends", [])],
+        "news": [dict(item) for item in raw.get("news", [])],
+    }

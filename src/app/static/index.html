@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Visualize_Stock · Stage 01 真数据多周期与合成溯源工作台</title>
+  <title>Visualize_Stock · Stage 02 图钉顺延、量能带与右侧真 Agent 归因工作台</title>
   <style>
     :root {
       --bg: #090d16;
@@ -16,6 +16,7 @@
       --up: #10b981;
       --down: #ef4444;
       --cyan: #22d3ee;
+      --amber: #f59e0b;
     }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
@@ -36,9 +37,10 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
+      gap: 12px;
       flex-shrink: 0;
     }
-    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; white-space: nowrap; }
     .stage-pill {
       font-size: 11px; padding: 2px 8px; border-radius: 99px;
       background: rgba(59, 130, 246, 0.18); border: 1px solid rgba(96, 165, 250, 0.4); color: #93c5fd;
@@ -46,75 +48,205 @@
     .pipeline-strip {
       font-size: 11.5px; color: #a5f3fc; font-family: ui-monospace, Consolas, monospace;
       background: rgba(34, 211, 238, 0.08); border: 1px solid rgba(34, 211, 238, 0.28);
-      padding: 3px 10px; border-radius: 6px;
+      padding: 3px 10px; border-radius: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+      flex: 1; max-width: 650px;
     }
+    .header-right { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+    .key-btn {
+      background: rgba(245, 158, 11, 0.14); border: 1px solid rgba(245, 158, 11, 0.45);
+      color: #fde68a; padding: 4px 10px; border-radius: 6px; cursor: pointer; font-size: 12px; font-weight: 600;
+    }
+    .key-btn.connected {
+      background: rgba(16, 185, 129, 0.14); border-color: rgba(16, 185, 129, 0.45); color: #6ee7b7;
+    }
+
     .toolbar {
       background: var(--panel);
       border-bottom: 1px solid var(--border);
-      padding: 8px 14px;
+      padding: 7px 14px;
       display: flex;
       flex-wrap: wrap;
       align-items: center;
-      gap: 10px;
+      gap: 9px;
       flex-shrink: 0;
     }
-    button, select { font-family: inherit; font-size: 12.5px; color: var(--text); }
+    button, select, input { font-family: inherit; font-size: 12.5px; color: var(--text); }
     .btn {
       background: var(--panel-2); border: 1px solid var(--border);
-      padding: 5px 11px; border-radius: 6px; cursor: pointer; transition: 0.15s;
+      padding: 4px 10px; border-radius: 6px; cursor: pointer; transition: 0.15s;
     }
     .btn:hover { border-color: var(--accent); }
     .btn.active { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
     .seg { display: inline-flex; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
     .seg button { border: none; border-radius: 0; background: var(--bg); }
+    .pin-toggle {
+      display: inline-flex; align-items: center; gap: 4px;
+      padding: 4px 9px; border-radius: 6px; border: 1px solid var(--border);
+      background: #0d1424; color: var(--muted); cursor: pointer; font-size: 12px;
+    }
+    .pin-toggle.on { color: #fff; font-weight: 600; }
+    .pin-toggle[data-cat="E"].on { background: rgba(56,189,248,0.22); border-color: #38bdf8; color: #bae6fd; }
+    .pin-toggle[data-cat="S"].on { background: rgba(168,85,247,0.22); border-color: #a855f7; color: #e9d5ff; }
+    .pin-toggle[data-cat="D"].on { background: rgba(74,222,128,0.20); border-color: #4ade80; color: #bbf7d0; }
+    .pin-toggle[data-cat="!"].on { background: rgba(245,158,11,0.22); border-color: #f59e0b; color: #fde68a; }
+    .band-toggle.on { background: rgba(34,211,238,0.18); border-color: #22d3ee; color: #a5f3fc; font-weight: 600; }
     .status-badge {
-      font-size: 12px; padding: 4px 10px; border-radius: 6px;
+      font-size: 11.5px; padding: 4px 9px; border-radius: 6px;
       background: rgba(16, 185, 129, 0.12); border: 1px solid rgba(16, 185, 129, 0.35); color: #6ee7b7;
     }
 
-    .main-area {
-      flex: 1; display: grid; grid-template-rows: 1fr 205px; min-height: 0;
+    .workspace {
+      flex: 1;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 365px;
+      min-height: 0;
+    }
+    .left-pane {
+      display: grid;
+      grid-template-rows: 1fr 205px;
+      min-height: 0;
+      border-right: 1px solid var(--border);
     }
     .chart-wrap { position: relative; min-height: 0; background: #070b13; }
     .ohlc-hud {
-      position: absolute; top: 10px; left: 12px; z-index: 5;
+      position: absolute; top: 9px; left: 12px; right: 76px; z-index: 5;
       background: rgba(17, 24, 39, 0.88); border: 1px solid var(--border);
-      padding: 5px 10px; border-radius: 6px; font-family: ui-monospace, Consolas, monospace; font-size: 12px;
+      padding: 5px 10px; border-radius: 6px; font-family: ui-monospace, Consolas, monospace; font-size: 11.5px;
+      pointer-events: none;
     }
     canvas { width: 100%; height: 100%; display: block; cursor: pointer; }
 
-    /* Bottom Constituent Daily Bars Audit Drawer */
     .audit-drawer {
       background: var(--panel);
       border-top: 1px solid var(--border);
-      padding: 10px 14px;
+      padding: 9px 14px;
       display: flex;
       flex-direction: column;
       gap: 7px;
       overflow-y: auto;
     }
-    table { width: 100%; border-collapse: collapse; font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
-    th, td { padding: 4px 8px; text-align: left; border-bottom: 1px solid rgba(38, 52, 77, 0.6); }
+    .drawer-tabs { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .tab-pill {
+      padding: 3px 9px; border-radius: 5px; border: 1px solid var(--border);
+      background: #0c1322; color: var(--muted); cursor: pointer; font-size: 12px;
+    }
+    .tab-pill.active { background: rgba(59,130,246,0.2); border-color: #60a5fa; color: #bfdbfe; font-weight: 600; }
+    table { width: 100%; border-collapse: collapse; font-family: ui-monospace, Consolas, monospace; font-size: 11.5px; }
+    th, td { padding: 4px 7px; text-align: left; border-bottom: 1px solid rgba(38, 52, 77, 0.6); }
     th { color: var(--muted); font-weight: 600; }
     .hi-tag { color: #6ee7b7; font-weight: 700; }
     .lo-tag { color: #fca5a5; font-weight: 700; }
+    .fact-grid {
+      display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px;
+      font-size: 12px;
+    }
+    .fact-box {
+      background: #0b1220; border: 1px solid var(--border); border-radius: 6px; padding: 6px 9px;
+    }
+    .fact-label { font-size: 11px; color: var(--muted); margin-bottom: 2px; }
+    .fact-val { font-family: ui-monospace, Consolas, monospace; font-weight: 600; color: #f1f5f9; }
+
+    /* Right Copilot Agent 1.0 Panel */
+    .copilot-pane {
+      background: #0c1322;
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+    }
+    .copilot-head {
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--border);
+      background: #0f172a;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .trace-bar {
+      padding: 7px 12px;
+      font-size: 11.5px;
+      font-family: ui-monospace, Consolas, monospace;
+      background: rgba(30, 41, 59, 0.7);
+      border-bottom: 1px solid var(--border);
+      color: #93c5fd;
+    }
+    .trace-bar.warn {
+      background: rgba(245, 158, 11, 0.14);
+      color: #fde68a;
+    }
+    .copilot-body {
+      flex: 1;
+      padding: 12px;
+      overflow-y: auto;
+      line-height: 1.62;
+      font-size: 12.8px;
+    }
+    .copilot-body h3 {
+      font-size: 13px;
+      color: #93c5fd;
+      margin: 10px 0 4px;
+      padding-bottom: 3px;
+      border-bottom: 1px dashed rgba(59, 130, 246, 0.35);
+    }
+    .copilot-body h3:first-child { margin-top: 2px; }
+    .copilot-body blockquote {
+      background: rgba(59, 130, 246, 0.1);
+      border-left: 3px solid #3b82f6;
+      padding: 6px 9px;
+      border-radius: 4px;
+      font-size: 11.8px;
+      color: #cbd5e1;
+      margin-bottom: 8px;
+    }
+    .copilot-foot {
+      padding: 9px 12px;
+      border-top: 1px solid var(--border);
+      background: #0f172a;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .pin-quick-list { display: flex; flex-wrap: wrap; gap: 5px; }
+    .pin-chip {
+      font-size: 11px; padding: 2px 7px; border-radius: 99px; cursor: pointer;
+      border: 1px solid var(--border); background: #162033; color: #cbd5e1;
+    }
+    .pin-chip:hover { border-color: #60a5fa; color: #fff; }
+
+    /* Modal */
+    .modal-mask {
+      position: fixed; inset: 0; background: rgba(3, 7, 18, 0.75);
+      display: none; align-items: center; justify-content: center; z-index: 50;
+    }
+    .modal-mask.open { display: flex; }
+    .modal-card {
+      width: 440px; background: var(--panel); border: 1px solid var(--border);
+      border-radius: 10px; padding: 16px; display: flex; flex-direction: column; gap: 11px;
+    }
+    .field { display: flex; flex-direction: column; gap: 4px; }
+    .field label { font-size: 12px; color: var(--muted); }
+    .field input, .field select {
+      background: #090d16; border: 1px solid var(--border); border-radius: 6px; padding: 7px 9px;
+    }
   </style>
 </head>
 <body>
   <header>
     <div class="brand">
       <span>📊 Visualize_Stock</span>
-      <span class="stage-pill">Stage 01 · 真后端全链路连通版</span>
+      <span class="stage-pill">Stage 02 · E/S/D/! 图钉 + 右侧 Agent 1.0</span>
     </div>
     <div class="pipeline-strip" id="networkEcho">
-      链路透视：等待点击按钮发送请求...
+      链路透视：等待请求...
+    </div>
+    <div class="header-right">
+      <button id="btnOpenVault" class="key-btn">🔑 连接中心: 检测中...</button>
     </div>
   </header>
 
   <div class="toolbar">
     <div class="seg" id="symGroup">
       <button class="btn active" data-sym="US:NVDA">US:NVDA 英伟达</button>
-      <button class="btn" data-sym="US:AAPL">US:AAPL 苹果 (验证零成本复用)</button>
+      <button class="btn" data-sym="US:AAPL">US:AAPL 苹果</button>
     </div>
 
     <div class="seg" id="tfGroup">
@@ -124,67 +256,261 @@
       <button class="btn" data-tf="1Q">季线 (1Q)</button>
     </div>
 
-    <button id="btnSync" class="btn">🔄 重新导入日线 (测防重不翻倍 & 缺口体检)</button>
-    <span class="status-badge" id="healthBadge">库内日线: 加载中...</span>
-  </div>
-
-  <div class="main-area">
-    <div class="chart-wrap">
-      <div class="ohlc-hud" id="ohlcHud">提示：移动鼠标查看 K 线，<b>直接点击任意一根周 K / 月 K</b> 可在下方核对它是由哪几个交易日算出来的！</div>
-      <canvas id="kCanvas"></canvas>
+    <div style="display:inline-flex;align-items:center;gap:5px;" id="pinFilterGroup">
+      <span style="color:var(--muted);font-size:12px;">图钉降噪:</span>
+      <button class="pin-toggle on" data-cat="E" title="财报图钉（默认开启）">[E] 财报 <span id="cntE">0</span></button>
+      <button class="pin-toggle on" data-cat="S" title="拆股复权图钉（默认开启）">[S] 拆股 <span id="cntS">0</span></button>
+      <button class="pin-toggle" data-cat="D" title="分红除息图钉（按需点亮）">[D] 分红 <span id="cntD">0</span></button>
+      <button class="pin-toggle" data-cat="!" title="跳空≥3% 或 量比≥2x 异动图钉（按需点亮）">[!] 异动 <span id="cntBang">0</span></button>
     </div>
 
-    <div class="audit-drawer">
-      <div id="auditTitle" style="font-weight:700;color:#93c5fd;">
-        🔍 底层合成明细核对台（点击上方图表中任意一根 K 线即可展开核对！）
+    <button id="btnBandToggle" class="btn band-toggle">📊 量能 P10~P90 参考带</button>
+    <button id="btnSync" class="btn">🔄 防重导入体检</button>
+    <span class="status-badge" id="healthBadge">加载中...</span>
+  </div>
+
+  <div class="workspace">
+    <div class="left-pane">
+      <div class="chart-wrap">
+        <div class="ohlc-hud" id="ohlcHud">提示：直接点击图上 <b>[E]/[S]/[D]/[!]</b> 图钉唤醒右侧 Agent 归因；点击 K 线柱核对底层合成日线！</div>
+        <canvas id="kCanvas"></canvas>
       </div>
-      <div id="auditBody" style="color:var(--muted);">
-        切换至「周线 (1W)」或「月线 (1M)」后点击任意一根柱子，这里会列出组成它的每一根权威日线，直观验证开盘取首日、收盘取末日、最高/最低与成交量累加守恒。
+
+      <div class="audit-drawer">
+        <div class="drawer-tabs">
+          <div style="display:flex;gap:6px;align-items:center;">
+            <button class="tab-pill active" id="tabPinFacts">📌 图钉可复算事实卡</button>
+            <button class="tab-pill" id="tabBarAudit">🔍 K线底层合成日线核对表</button>
+          </div>
+          <span id="bandStatLabel" style="font-size:11.5px;color:#67e8f9;font-family:ui-monospace,Consolas,monospace;"></span>
+        </div>
+        <div id="drawerContent" style="color:var(--muted);">
+          点击上方画布中的任意一颗图钉（或开启 <b>[!] 异动</b> 图层后点击琥珀色徽章），这里将展示 100% 由固定 Python 算出的跳空、量比、前20周期 P10~P90 参考带与新闻时间戳核对。
+        </div>
+      </div>
+    </div>
+
+    <aside class="copilot-pane">
+      <div class="copilot-head">
+        <div style="font-weight:700;display:flex;align-items:center;gap:6px;">
+          <span>🤖 Visualize Copilot</span>
+          <span style="font-size:11px;color:#6ee7b7;font-weight:500;">Agent 1.0</span>
+        </div>
+        <button class="btn" id="btnReAsk" style="padding:3px 8px;font-size:11.5px;">⚡ 重新归因当前图钉</button>
+      </div>
+      <div class="trace-bar" id="traceBar">
+        🔍 待命：请点击左图任意图钉（推荐试试 [E] 08-27 或点亮 [!] 后点 11-05 测防倒果为因！）
+      </div>
+      <div class="copilot-body" id="copilotOutput">
+        <div style="color:var(--muted);font-size:12.5px;">
+          <p style="margin-bottom:8px;">👋 欢迎来到 <b>Stage 02 人机协同看盘台</b>！</p>
+          <p style="margin-bottom:6px;">• <b>固定 Python 管算准</b>：左图所有 <code>E/S/D/!</code> 休市顺延、跳空百分比与前20日 <code>P10~P90</code> 成交量分位数带均由本地确定性代码计算，0 Token 消耗。</p>
+          <p style="margin-bottom:6px;">• <b>右侧 Agent 管挑刺</b>：点击任意一颗图钉，后端会先对比「公告时间 vs 异动起点」拦截事后找补，再流式输出归因与<b>「什么会改变这个判断？」</b>。</p>
+        </div>
+      </div>
+      <div class="copilot-foot">
+        <div style="font-size:11px;color:var(--muted);">🎯 快速点选典型图钉体验（含跨休市顺延 & 盘中滞后新闻防倒果为因）：</div>
+        <div class="pin-quick-list" id="quickPinList"></div>
+      </div>
+    </aside>
+  </div>
+
+  <!-- 🔑 连接中心弹窗 -->
+  <div class="modal-mask" id="vaultModal">
+    <div class="modal-card">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <b style="font-size:14px;">🔑 大模型连接中心 (本地 secret_vault 加密隔离)</b>
+        <button class="btn" id="btnCloseVault" style="padding:2px 8px;">✕</button>
+      </div>
+      <div style="font-size:11.8px;color:var(--muted);line-height:1.5;">
+        Key 仅存入本地受 <code>.gitignore</code> 保护的 SQLite 表中，绝不上传 GitHub，前端回显全程自动掩码脱敏。
+      </div>
+      <div class="field">
+        <label>服务商预设 (一键自动填充接口地址与推荐模型)</label>
+        <select id="cfgProvider">
+          <option value="deepseek">DeepSeek 官方 (deepseek-chat)</option>
+          <option value="qwen">通义千问 Qwen 阿里云百炼兼容 (qwen-plus)</option>
+          <option value="openai_compat">OpenAI 兼容 / 本地 Ollama</option>
+        </select>
+      </div>
+      <div class="field">
+        <label>API Base URL</label>
+        <input id="cfgBaseUrl" type="text" placeholder="https://api.deepseek.com" />
+      </div>
+      <div class="field">
+        <label>模型名称 (Model)</label>
+        <input id="cfgModel" type="text" placeholder="deepseek-chat" />
+      </div>
+      <div class="field">
+        <label>API Key <span id="maskedHint" style="color:#6ee7b7;"></span></label>
+        <input id="cfgApiKey" type="password" placeholder="粘贴你的 sk-...（留空保存则保留原 Key）" />
+      </div>
+      <div style="display:flex;justify-content:space-between;gap:8px;margin-top:4px;">
+        <button class="btn" id="btnClearKey" style="color:#fca5a5;">清空本地 Key (切回免Key预览)</button>
+        <button class="btn active" id="btnSaveVault">💾 保存至本地保险箱</button>
       </div>
     </div>
   </div>
 
   <script>
-    const state = { symbol: 'US:NVDA', tf: '1D', bars: [], selectedIdx: -1, hoverIdx: -1 };
+    const state = {
+      symbol: 'US:NVDA',
+      tf: '1D',
+      bars: [],
+      pins: [],
+      volumeBand: null,
+      visibleCats: { E: true, S: true, D: false, '!': false },
+      showVolBand: false,
+      selectedIdx: -1,
+      hoverIdx: -1,
+      selectedPin: null,
+      drawerMode: 'pin', // 'pin' | 'bar'
+      pinHitBoxes: [],
+      presets: {},
+      llmConfig: null,
+      activeAbort: null,
+    };
+
     const canvas = document.getElementById('kCanvas');
     const ctx = canvas.getContext('2d');
 
+    function escapeHtml(str) {
+      return String(str || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+    }
+
+    function renderSimpleMarkdown(md) {
+      const lines = escapeHtml(md).split('\n');
+      const out = [];
+      for (const raw of lines) {
+        const line = raw.trimEnd();
+        if (line.startsWith('### ')) {
+          out.push(`<h3>${line.slice(4)}</h3>`);
+        } else if (line.startsWith('&gt; ')) {
+          out.push(`<blockquote>${line.slice(5)}</blockquote>`);
+        } else if (line.startsWith('- ')) {
+          out.push(`<div style="margin:3px 0 3px 6px;">• ${line.slice(2)}</div>`);
+        } else if (line === '') {
+          out.push('<div style="height:5px;"></div>');
+        } else {
+          out.push(`<div>${line}</div>`);
+        }
+      }
+      return out.join('')
+        .replace(/\*\*(.+?)\*\*/g, '<b>$1</b>')
+        .replace(/`([^`]+)`/g, '<code style="background:#1e293b;padding:1px 5px;border-radius:4px;color:#bae6fd;">$1</code>');
+    }
+
+    async function loadVaultStatus() {
+      const res = await fetch('/api/llm/config');
+      if (!res.ok) return;
+      const data = await res.json();
+      state.llmConfig = data.config;
+      state.presets = data.presets || {};
+      const btn = document.getElementById('btnOpenVault');
+      if (data.config.has_key) {
+        btn.classList.add('connected');
+        btn.textContent = `🔑 已连 ${data.config.model} (${data.config.masked_key})`;
+      } else {
+        btn.classList.remove('connected');
+        btn.textContent = '🔑 连接中心 (免Key预览 · 点此填 DeepSeek/Qwen Key)';
+      }
+    }
+
     async function loadBars(keepSyncBadge = false) {
       const url = `/api/bars?symbol=${encodeURIComponent(state.symbol)}&tf=${encodeURIComponent(state.tf)}`;
-      document.getElementById('networkEcho').textContent = `📡 前端请求: GET ${url} ──▶ FastAPI ──▶ SQLite ──▶ resampler.py`;
+      document.getElementById('networkEcho').textContent = `📡 GET ${url} ──▶ SQLite ──▶ resampler + pin_detector`;
       const res = await fetch(url);
-      if (!res.ok) {
-        if (!keepSyncBadge) {
-          document.getElementById('healthBadge').textContent =
-            '⏳ 闯关进行中：待完成 Step 1.4 (/api/bars) 后自动点亮 K 线画布';
-        }
-        return;
-      }
+      if (!res.ok) return;
       const data = await res.json();
       state.bars = data.bars || [];
+      state.pins = data.pins || [];
+      state.volumeBand = data.volume_band || null;
       state.selectedIdx = state.bars.length - 1;
-      const gapTxt = data.missing_days.length === 0 ? '漏采缺口 0 天 ✓' : `发现缺口 ${data.missing_days.join(',')}`;
-      const tailTxt = data.unfinished_tail ? ' · ⏳末根周期截至最新交易日' : '';
+
+      updatePinCounts();
+      renderQuickPinChips();
+
+      const gapTxt = data.missing_days.length === 0 ? '缺口0天✓' : `缺口:${data.missing_days.join(',')}`;
+      const pinTxt = state.pins.length > 0
+        ? `图钉总计 ${state.pins.length} 颗 (默认亮 E/S ${data.default_pin_count || 0} 颗)`
+        : '⏳ 图钉待解锁 (完成 Step 2.1~2.3 后自动上屏)';
       if (!keepSyncBadge) {
         document.getElementById('healthBadge').textContent =
-          `SQLite权威日线: ${data.daily_count} 根 → 合成 ${data.timeframe}: ${data.bar_count} 根 (${gapTxt}${tailTxt})`;
+          `${data.symbol} ${data.timeframe}: ${data.bar_count}根 | ${pinTxt} | ${gapTxt}`;
       }
+
+      if (state.volumeBand && state.volumeBand.evaluated_count > 0) {
+        document.getElementById('bandStatLabel').textContent =
+          `📊 前${state.volumeBand.vol_window}周期 P10~P90 历史落带覆盖率: ${state.volumeBand.coverage_pct}% (理论简单基准 ${state.volumeBand.benchmark_pct}%)`;
+      } else {
+        document.getElementById('bandStatLabel').textContent = '';
+      }
+
+      const defaultPins = state.pins.filter(p => state.visibleCats[p.category]);
+      state.selectedPin = defaultPins.length ? defaultPins[defaultPins.length - 1] : null;
       renderChart();
-      if (state.selectedIdx >= 0) renderAuditTable(state.bars[state.selectedIdx]);
+      renderDrawer();
+    }
+
+    function updatePinCounts() {
+      const counts = { E: 0, S: 0, D: 0, '!': 0 };
+      state.pins.forEach(p => { if (counts[p.category] !== undefined) counts[p.category]++; });
+      document.getElementById('cntE').textContent = counts.E;
+      document.getElementById('cntS').textContent = counts.S;
+      document.getElementById('cntD').textContent = counts.D;
+      document.getElementById('cntBang').textContent = counts['!'];
+    }
+
+    function renderQuickPinChips() {
+      const box = document.getElementById('quickPinList');
+      if (!state.pins.length) {
+        box.innerHTML = '<span style="font-size:11px;color:var(--muted);">完成 Step 2.3 后此处将列出精选图钉快捷入口</span>';
+        return;
+      }
+      const picks = [];
+      const ePin = state.pins.find(p => p.category === 'E' && p.bar_time.startsWith('2026-08')) || state.pins.find(p => p.category === 'E');
+      const dHoliday = state.pins.find(p => p.category === 'D' && p.bar_time === '2026-01-20') || state.pins.find(p => p.category === 'D');
+      const lateNews = state.pins.find(p => p.category === '!' && p.facts && p.facts.announcement_et > p.facts.move_start_et)
+        || state.pins.find(p => p.category === '!');
+      [ePin, dHoliday, lateNews].forEach(p => { if (p && !picks.includes(p)) picks.push(p); });
+
+      box.innerHTML = '';
+      picks.forEach(p => {
+        const chip = document.createElement('button');
+        chip.className = 'pin-chip';
+        const tag = (p.facts && p.facts.announcement_et && p.facts.announcement_et > p.facts.move_start_et)
+          ? ' · 测防倒果为因'
+          : (p.bar_time === '2026-01-20' ? ' · 跨休市顺延' : '');
+        chip.textContent = `[${p.category}] ${p.bar_time}${tag}`;
+        chip.onclick = () => {
+          if (!state.visibleCats[p.category]) {
+            state.visibleCats[p.category] = true;
+            syncPinToggleButtons();
+          }
+          selectPinAndExplain(p);
+        };
+        box.appendChild(chip);
+      });
+    }
+
+    function syncPinToggleButtons() {
+      document.querySelectorAll('#pinFilterGroup .pin-toggle').forEach(btn => {
+        const cat = btn.dataset.cat;
+        btn.classList.toggle('on', !!state.visibleCats[cat]);
+      });
     }
 
     async function syncNow() {
       const url = `/api/sync/${encodeURIComponent(state.symbol)}`;
-      document.getElementById('networkEcho').textContent = `📡 前端请求: POST ${url} ──▶ FastAPI ──▶ save_daily_bars()`;
+      document.getElementById('networkEcho').textContent = `📡 POST ${url} ──▶ save_daily_bars()`;
       const res = await fetch(url, { method: 'POST' });
-      if (!res.ok) {
-        document.getElementById('healthBadge').textContent =
-          '⏳ 待完成 Step 1.2：补全 bars_store.py 的 save_daily_bars() 后即可导入！';
-        return;
-      }
+      if (!res.ok) return;
       const data = await res.json();
       document.getElementById('healthBadge').textContent =
-        `✅ 本次导入 ${data.imported_batch_size} 条 → 库内仍精准保持 ${data.stored_count} 条（漏采缺口 ${data.missing_days.length} 天 · 幂等防重未翻倍！）`;
+        `✅ 本次导入 ${data.imported_batch_size} 条 → 库内仍保持 ${data.stored_count} 条 (幂等防重 ✓)`;
       await loadBars(true);
     }
 
@@ -196,22 +522,24 @@
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       const W = rect.width, H = rect.height;
       ctx.clearRect(0, 0, W, H);
+      state.pinHitBoxes = [];
 
       const bars = state.bars;
       if (!bars.length) return;
-      const padL = 16, padR = 68, padT = 44, padB = 24;
-      const priceH = Math.floor((H - padT - padB) * 0.74);
-      const volTop = padT + priceH + 10, volH = H - padB - volTop;
+      const padL = 16, padR = 68, padT = 56, padB = 24;
+      const priceH = Math.floor((H - padT - padB) * 0.72);
+      const volTop = padT + priceH + 12, volH = H - padB - volTop;
       const plotW = W - padL - padR;
 
       let minP = Math.min(...bars.map(b => b.low));
       let maxP = Math.max(...bars.map(b => b.high));
-      const mg = (maxP - minP) * 0.1 || 1; minP -= mg; maxP += mg;
+      const mg = (maxP - minP) * 0.11 || 1; minP -= mg; maxP += mg;
       const maxV = Math.max(...bars.map(b => b.volume)) || 1;
 
       const xOf = i => padL + ((i + 0.5) / bars.length) * plotW;
       const yOf = p => padT + (1 - (p - minP) / (maxP - minP)) * priceH;
-      const barW = Math.max(2.5, Math.min(18, (plotW / bars.length) * 0.66));
+      const yVolOf = v => volTop + volH - Math.min(1, v / maxV) * volH;
+      const barW = Math.max(2.2, Math.min(18, (plotW / bars.length) * 0.66));
       state._plot = { padL, plotW, count: bars.length };
 
       ctx.strokeStyle = 'rgba(38, 52, 77, 0.55)';
@@ -224,12 +552,46 @@
         ctx.fillText('$' + pv.toFixed(1), W - padR + 6, py + 4);
       }
 
+      // 量能 P10~P90 统计分位数参考带涂层（零黑盒、可回放落带率）
+      if (state.showVolBand && state.volumeBand && Array.isArray(state.volumeBand.points)) {
+        const pts = state.volumeBand.points;
+        const validIndices = [];
+        pts.forEach((pt, idx) => { if (pt && idx < bars.length) validIndices.push(idx); });
+        if (validIndices.length > 1) {
+          ctx.save();
+          ctx.beginPath();
+          validIndices.forEach((idx, k) => {
+            const x = xOf(idx), y = yVolOf(pts[idx].p90_vol);
+            if (k === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+          });
+          for (let k = validIndices.length - 1; k >= 0; k--) {
+            const idx = validIndices[k];
+            ctx.lineTo(xOf(idx), yVolOf(pts[idx].p10_vol));
+          }
+          ctx.closePath();
+          ctx.fillStyle = 'rgba(34, 211, 238, 0.16)';
+          ctx.fill();
+
+          ctx.strokeStyle = 'rgba(34, 211, 238, 0.72)';
+          ctx.setLineDash([3, 3]);
+          ctx.beginPath();
+          validIndices.forEach((idx, k) => {
+            const x = xOf(idx), y = yVolOf(pts[idx].p50_vol);
+            if (k === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+          });
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+
+      const barIndexByTime = {};
       bars.forEach((b, i) => {
+        barIndexByTime[b.time] = i;
         const cx = xOf(i), up = b.close >= b.open;
         const col = up ? '#10b981' : '#ef4444';
         if (i === state.selectedIdx) {
-          ctx.fillStyle = 'rgba(59, 130, 246, 0.16)';
-          ctx.fillRect(cx - barW * 0.9, padT, barW * 1.8, H - padT - padB);
+          ctx.fillStyle = 'rgba(59, 130, 246, 0.14)';
+          ctx.fillRect(cx - barW * 0.95, padT - 8, barW * 1.9, H - padT - padB + 8);
         }
         ctx.strokeStyle = col; ctx.fillStyle = col;
         ctx.beginPath(); ctx.moveTo(cx, yOf(b.high)); ctx.lineTo(cx, yOf(b.low)); ctx.stroke();
@@ -241,8 +603,50 @@
         ctx.fillRect(cx - barW / 2, volTop + volH - vh, barW, vh);
       });
 
+      // 绘制可见的 E / S / D / ! 图钉徽章（支持同柱多层垂直堆叠不遮挡）
+      const stackCounter = {};
+      const visiblePins = state.pins.filter(p => state.visibleCats[p.category]);
+      visiblePins.forEach(pin => {
+        const idx = barIndexByTime[pin.bar_time];
+        if (idx === undefined) return;
+        const stackIdx = stackCounter[pin.bar_time] || 0;
+        stackCounter[pin.bar_time] = stackIdx + 1;
+
+        const cx = xOf(idx);
+        const baseHighY = yOf(bars[idx].high);
+        const bw = 18, bh = 16;
+        const by = Math.max(8, baseHighY - 22 - stackIdx * 19);
+        const bx = cx - bw / 2;
+        const isSelected = state.selectedPin && state.selectedPin.id === pin.id;
+
+        ctx.strokeStyle = pin.color || '#38bdf8';
+        ctx.lineWidth = isSelected ? 1.8 : 1;
+        ctx.beginPath();
+        ctx.moveTo(cx, by + bh);
+        ctx.lineTo(cx, Math.max(by + bh, baseHighY - 2));
+        ctx.stroke();
+
+        ctx.fillStyle = isSelected ? pin.color : 'rgba(15, 23, 42, 0.92)';
+        ctx.strokeStyle = pin.color || '#38bdf8';
+        ctx.lineWidth = isSelected ? 2 : 1.3;
+        ctx.beginPath();
+        ctx.roundRect(bx, by, bw, bh, 4);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.fillStyle = isSelected ? '#090d16' : (pin.color || '#fff');
+        ctx.font = 'bold 10.5px ui-monospace, Consolas, monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText(pin.badge, cx, by + 11.5);
+        ctx.textAlign = 'left';
+        ctx.lineWidth = 1;
+
+        state.pinHitBoxes.push({ x: bx - 3, y: by - 3, w: bw + 6, h: bh + 6, pin, barIdx: idx });
+      });
+
       const step = Math.max(1, Math.floor(bars.length / 7));
       ctx.fillStyle = '#64748b';
+      ctx.font = '11px ui-monospace, Consolas, monospace';
       for (let i = 0; i < bars.length; i += step) {
         ctx.fillText(bars[i].time.slice(2, 10), xOf(i) - 20, H - 6);
       }
@@ -250,55 +654,202 @@
       const focus = bars[state.hoverIdx >= 0 ? state.hoverIdx : state.selectedIdx];
       if (focus) {
         document.getElementById('ohlcHud').innerHTML =
-          `<b>${state.symbol} (${state.tf})</b> 定格日:<span style="color:#93c5fd">${focus.time}</span> ` +
+          `<b>${state.symbol} (${state.tf})</b> 定格:<span style="color:#93c5fd">${focus.time}</span> ` +
           `O:$${focus.open} H:$${focus.high} L:$${focus.low} C:<b>$${focus.close}</b> ` +
           `Vol:${focus.volume.toLocaleString()} ` +
-          `<span style="color:#22d3ee">[含 ${focus.bar_count || 1} 个交易日 · 点击柱子在下方核对]</span>`;
+          `<span style="color:#22d3ee">[含 ${focus.bar_count || 1} 交易日 · 点图钉唤醒右侧 Agent]</span>`;
       }
     }
 
-    function renderAuditTable(bar) {
+    function renderDrawer() {
+      const box = document.getElementById('drawerContent');
+      document.getElementById('tabPinFacts').classList.toggle('active', state.drawerMode === 'pin');
+      document.getElementById('tabBarAudit').classList.toggle('active', state.drawerMode === 'bar');
+
+      if (state.drawerMode === 'pin') {
+        const p = state.selectedPin;
+        if (!p) {
+          box.innerHTML = '当前未选中图钉。完成 Step 2.3 后点击画布上的 <b>[E]/[S]/[D]/[!]</b> 图钉即可核对可复算事实卡！';
+          return;
+        }
+        const f = p.facts || {};
+        const rollNote = p.raw_timestamp !== p.bar_time
+          ? `原始 ${p.raw_timestamp} ──▶ 顺延锚定 <b>${p.bar_time}</b>`
+          : `当日直接锚定 <b>${p.bar_time}</b>`;
+        const volText = f.p10_vol_20d !== undefined
+          ? `当日 ${(f.volume || 0).toLocaleString()} | 前20均 ${(f.avg_vol_20d || 0).toLocaleString()} (${f.vol_ratio}x)<br/>P10~P90: ${f.p10_vol_20d.toLocaleString()} ~ ${f.p90_vol_20d.toLocaleString()}`
+          : `成交量 ${(f.volume || 0).toLocaleString()} | 口径: ${f.adj_basis || '前复权'}`;
+        const tsWarn = (f.announcement_et && f.move_start_et && f.announcement_et > f.move_start_et)
+          ? `<span style="color:#fbbf24;">⚠️ 公告(${f.announcement_et}) 晚于起点(${f.move_start_et})</span>`
+          : `<span style="color:#6ee7b7;">${f.announcement_et || '盘前/常规'} vs 起点(${f.move_start_et || p.bar_time})</span>`;
+
+        box.innerHTML = `
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px;">
+            <div>
+              <span style="display:inline-block;padding:1px 7px;border-radius:4px;background:${p.color};color:#090d16;font-weight:700;margin-right:6px;">[${p.category}]</span>
+              <b style="color:#f8fafc;">${escapeHtml(p.title)}</b>
+              <span style="margin-left:10px;font-size:11.5px;color:#93c5fd;">${rollNote}</span>
+            </div>
+            <button class="btn active" id="btnAskFromCard" style="padding:3px 10px;font-size:12px;">🤖 让右侧 Agent 流式归因</button>
+          </div>
+          <div class="fact-grid">
+            <div class="fact-box">
+              <div class="fact-label">触发规则 / 事件摘要</div>
+              <div class="fact-val" style="font-size:11.5px;font-weight:500;">${escapeHtml((f.trigger_rules || []).join('；') || p.summary)}</div>
+            </div>
+            <div class="fact-box">
+              <div class="fact-label">可复算量能与 P10~P90 参考带</div>
+              <div class="fact-val" style="font-size:11.5px;">${volText}</div>
+            </div>
+            <div class="fact-box">
+              <div class="fact-label">公告时间戳 vs 异动起点核验</div>
+              <div class="fact-val" style="font-size:11.5px;">${tsWarn}</div>
+            </div>
+          </div>`;
+        const askBtn = document.getElementById('btnAskFromCard');
+        if (askBtn) askBtn.onclick = () => streamPinExplanation(p);
+        return;
+      }
+
+      // Stage 01 底层合成明细核对表（100% 保留）
+      const bar = state.bars[state.selectedIdx];
       if (!bar) return;
       const src = bar.source_bars || [];
-      document.getElementById('auditTitle').innerHTML =
-        `🔍 合成溯源核对：当前选中的 <b>${state.tf}</b> K线（定格于 <b>${bar.time}</b>）共由 <b>${bar.bar_count || src.length || 1}</b> 个真实交易日合成`;
       if (!src.length) {
-        document.getElementById('auditBody').textContent =
-          `当前 K 线尚未附带 source_bars 明细（完成 Step 1.3 后这里将展示完整构成日线表！）。当前包含日期: ${(bar.source_days || [bar.time]).join(', ')}`;
+        box.textContent = `当前 K 线 (${bar.time}) 包含日期: ${(bar.source_days || [bar.time]).join(', ')}`;
         return;
       }
       const rowsHtml = src.map((d, idx) => {
-        const openNote = idx === 0 ? ' 👈 周期开盘价来源' : '';
-        const closeNote = idx === src.length - 1 ? ' 👈 周期收盘&日期来源' : '';
+        const openNote = idx === 0 ? ' 👈 开盘来源' : '';
+        const closeNote = idx === src.length - 1 ? ' 👈 收盘&定格日' : '';
         const hiCls = d.high === bar.high ? 'class="hi-tag"' : '';
         const loCls = d.low === bar.low ? 'class="lo-tag"' : '';
         return `<tr>
-          <td>${idx + 1}</td>
-          <td><b>${d.time}</b></td>
-          <td>$${d.open}${openNote}</td>
+          <td>${idx + 1}</td><td><b>${d.time}</b></td><td>$${d.open}${openNote}</td>
           <td ${hiCls}>$${d.high}${d.high === bar.high ? ' (最高)' : ''}</td>
           <td ${loCls}>$${d.low}${d.low === bar.low ? ' (最低)' : ''}</td>
-          <td>$${d.close}${closeNote}</td>
-          <td>${d.volume.toLocaleString()}</td>
+          <td>$${d.close}${closeNote}</td><td>${d.volume.toLocaleString()}</td>
         </tr>`;
       }).join('');
-      document.getElementById('auditBody').innerHTML =
+      box.innerHTML =
         `<table><thead><tr><th>#</th><th>原始交易日</th><th>开盘 Open</th><th>最高 High</th><th>最低 Low</th><th>收盘 Close</th><th>成交量 Volume</th></tr></thead>` +
         `<tbody>${rowsHtml}<tr style="background:rgba(59,130,246,0.12);font-weight:700;">` +
-        `<td colspan="2">👉 合成结果核对</td><td>$${bar.open}</td><td class="hi-tag">$${bar.high}</td><td class="lo-tag">$${bar.low}</td><td>$${bar.close}</td><td>${bar.volume.toLocaleString()} (总和一致 ✓)</td></tr></tbody></table>`;
+        `<td colspan="2">👉 合成核对 (${state.tf})</td><td>$${bar.open}</td><td class="hi-tag">$${bar.high}</td><td class="lo-tag">$${bar.low}</td><td>$${bar.close}</td><td>${bar.volume.toLocaleString()} ✓</td></tr></tbody></table>`;
+    }
+
+    async function streamPinExplanation(pin) {
+      if (!pin) return;
+      if (state.activeAbort) state.activeAbort.abort();
+      const ctrl = new AbortController();
+      state.activeAbort = ctrl;
+
+      const traceEl = document.getElementById('traceBar');
+      const outEl = document.getElementById('copilotOutput');
+      traceEl.className = 'trace-bar';
+      traceEl.textContent = `📡 POST /api/agent/pin-stream ──▶ 正在核验时间戳并唤醒右侧 Agent...`;
+      outEl.innerHTML = `<div style="color:#93c5fd;">⏳ 正在读取 <b>[${pin.category}] ${pin.bar_time}</b> 可复算事实并建立 SSE 流...</div>`;
+      document.getElementById('networkEcho').textContent =
+        `📡 POST /api/agent/pin-stream (SSE text/event-stream) ──▶ llm_gateway.py`;
+
+      try {
+        const res = await fetch('/api/agent/pin-stream', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ pin }),
+          signal: ctrl.signal,
+        });
+        if (!res.ok) {
+          const errJson = await res.json().catch(() => ({ detail: res.statusText }));
+          traceEl.className = 'trace-bar warn';
+          traceEl.textContent = `⏳ 待解锁 Step 2.4`;
+          outEl.innerHTML = `<div style="color:#fde68a;">🛠️ ${escapeHtml(errJson.detail || '请先完成 Step 2.4 填空！')}</div>`;
+          return;
+        }
+
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder('utf-8');
+        let buffer = '';
+        let markdownAcc = '';
+
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const frames = buffer.split('\n\n');
+          buffer = frames.pop() || '';
+
+          for (const frame of frames) {
+            let evType = 'message';
+            let dataLine = '';
+            for (const line of frame.split('\n')) {
+              if (line.startsWith('event:')) evType = line.slice(6).trim();
+              if (line.startsWith('data:')) dataLine = line.slice(5).trim();
+            }
+            if (!dataLine) continue;
+            const payload = JSON.parse(dataLine);
+
+            if (evType === 'trace') {
+              const guardTxt = payload.timing_guard_triggered
+                ? '⚠️ 防倒果为因时间锁已触发'
+                : '✅ 时间线顺向通过';
+              traceEl.className = payload.timing_guard_triggered ? 'trace-bar warn' : 'trace-bar';
+              traceEl.textContent = `🤖 模式:${payload.mode === 'live_llm' ? payload.model : '免Key预览'} | ${guardTxt}`;
+            } else if (evType === 'token') {
+              markdownAcc += payload.text || '';
+              outEl.innerHTML = renderSimpleMarkdown(markdownAcc);
+            } else if (evType === 'error') {
+              outEl.innerHTML += `<div style="color:#fca5a5;margin-top:8px;">❌ ${escapeHtml(payload.message)}</div>`;
+            }
+          }
+        }
+      } catch (err) {
+        if (err.name !== 'AbortError') {
+          outEl.innerHTML = `<div style="color:#fca5a5;">请求中断：${escapeHtml(err.message)}</div>`;
+        }
+      }
+    }
+
+    function selectPinAndExplain(pin, barIdx) {
+      state.selectedPin = pin;
+      if (barIdx !== undefined) {
+        state.selectedIdx = barIdx;
+      } else {
+        const foundIdx = state.bars.findIndex(b => b.time === pin.bar_time);
+        if (foundIdx >= 0) state.selectedIdx = foundIdx;
+      }
+      state.drawerMode = 'pin';
+      renderChart();
+      renderDrawer();
+      streamPinExplanation(pin);
     }
 
     canvas.addEventListener('mousemove', e => {
       if (!state._plot) return;
       const r = canvas.getBoundingClientRect();
-      const idx = Math.floor(((e.clientX - r.left - state._plot.padL) / state._plot.plotW) * state._plot.count);
-      if (idx >= 0 && idx < state.bars.length) { state.hoverIdx = idx; renderChart(); }
+      const mx = e.clientX - r.left;
+      const idx = Math.floor(((mx - state._plot.padL) / state._plot.plotW) * state._plot.count);
+      if (idx >= 0 && idx < state.bars.length && idx !== state.hoverIdx) {
+        state.hoverIdx = idx;
+        renderChart();
+      }
     });
-    canvas.addEventListener('click', () => {
+
+    canvas.addEventListener('click', e => {
+      const r = canvas.getBoundingClientRect();
+      const mx = e.clientX - r.left, my = e.clientY - r.top;
+      const hit = state.pinHitBoxes.find(b => mx >= b.x && mx <= b.x + b.w && my >= b.y && my <= b.y + b.h);
+      if (hit) {
+        selectPinAndExplain(hit.pin, hit.barIdx);
+        return;
+      }
       if (state.hoverIdx >= 0) {
         state.selectedIdx = state.hoverIdx;
+        const barTime = state.bars[state.selectedIdx].time;
+        const barPin = state.pins.find(p => state.visibleCats[p.category] && p.bar_time === barTime);
+        if (barPin) state.selectedPin = barPin;
+        state.drawerMode = 'bar';
         renderChart();
-        renderAuditTable(state.bars[state.selectedIdx]);
+        renderDrawer();
       }
     });
 
@@ -310,6 +861,7 @@
         loadBars();
       };
     });
+
     document.querySelectorAll('#tfGroup button').forEach(b => {
       b.onclick = () => {
         document.querySelectorAll('#tfGroup button').forEach(x => x.classList.remove('active'));
@@ -318,8 +870,90 @@
         loadBars();
       };
     });
+
+    document.querySelectorAll('#pinFilterGroup .pin-toggle').forEach(btn => {
+      btn.onclick = () => {
+        const cat = btn.dataset.cat;
+        state.visibleCats[cat] = !state.visibleCats[cat];
+        syncPinToggleButtons();
+        if (state.visibleCats[cat]) {
+          const newest = [...state.pins].reverse().find(p => p.category === cat);
+          if (newest) {
+            state.selectedPin = newest;
+            state.drawerMode = 'pin';
+          }
+        }
+        renderChart();
+        renderDrawer();
+      };
+    });
+
+    document.getElementById('btnBandToggle').onclick = e => {
+      state.showVolBand = !state.showVolBand;
+      e.currentTarget.classList.toggle('on', state.showVolBand);
+      renderChart();
+    };
+
+    document.getElementById('tabPinFacts').onclick = () => { state.drawerMode = 'pin'; renderDrawer(); };
+    document.getElementById('tabBarAudit').onclick = () => { state.drawerMode = 'bar'; renderDrawer(); };
+    document.getElementById('btnReAsk').onclick = () => { if (state.selectedPin) streamPinExplanation(state.selectedPin); };
     document.getElementById('btnSync').onclick = syncNow;
+
+    // 🔑 连接中心交互
+    document.getElementById('btnOpenVault').onclick = async () => {
+      await loadVaultStatus();
+      const cfg = state.llmConfig || {};
+      document.getElementById('cfgProvider').value = cfg.provider || 'deepseek';
+      document.getElementById('cfgBaseUrl').value = cfg.base_url || 'https://api.deepseek.com';
+      document.getElementById('cfgModel').value = cfg.model || 'deepseek-chat';
+      document.getElementById('cfgApiKey').value = '';
+      document.getElementById('maskedHint').textContent = cfg.has_key ? `(当前已存: ${cfg.masked_key})` : '(当前未存 Key)';
+      document.getElementById('vaultModal').classList.add('open');
+    };
+    document.getElementById('btnCloseVault').onclick = () => {
+      document.getElementById('vaultModal').classList.remove('open');
+    };
+    document.getElementById('cfgProvider').onchange = e => {
+      const p = state.presets[e.target.value];
+      if (p) {
+        document.getElementById('cfgBaseUrl').value = p.base_url;
+        document.getElementById('cfgModel').value = p.model;
+      }
+    };
+    document.getElementById('btnSaveVault').onclick = async () => {
+      await fetch('/api/llm/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          provider: document.getElementById('cfgProvider').value,
+          base_url: document.getElementById('cfgBaseUrl').value,
+          model: document.getElementById('cfgModel').value,
+          api_key: document.getElementById('cfgApiKey').value,
+          clear_key: false,
+        }),
+      });
+      document.getElementById('vaultModal').classList.remove('open');
+      await loadVaultStatus();
+      if (state.selectedPin) streamPinExplanation(state.selectedPin);
+    };
+    document.getElementById('btnClearKey').onclick = async () => {
+      await fetch('/api/llm/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          provider: document.getElementById('cfgProvider').value,
+          base_url: document.getElementById('cfgBaseUrl').value,
+          model: document.getElementById('cfgModel').value,
+          api_key: '',
+          clear_key: true,
+        }),
+      });
+      document.getElementById('vaultModal').classList.remove('open');
+      await loadVaultStatus();
+    };
+
     window.addEventListener('resize', renderChart);
+    loadVaultStatus();
     loadBars();
   </script>
 </body>
