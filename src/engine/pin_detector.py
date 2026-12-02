@@ -242,7 +242,10 @@ def snap_pin_to_bar(
     #   3) 再缩进一层写 return bar["time"]
     #   4) 退回到跟 for 对齐的位置（循环外面！），写 return None
     # -----------------------------------------------------------------
-    raise NotImplementedError("请完成 Step 2.1：补全 pin_detector.py 中的 snap_pin_to_bar()（仅 4 行）")
+    for bar in bars:
+        if bar["time"]>=target_date:
+            return bar["time"] # 函数只要撞上return，整个函数立刻断电，后面的代码一行都不会再跑，剩下的循环也一轮都不会再转
+    return None 
 
 
 # =====================================================================
@@ -302,7 +305,11 @@ def detect_gap_volume_pins(
         #   5) 把图钉放进列表：pins.append(pin)   （💡 防坑口诀：直接写 pins.append(pin)，左边千万别写 pins = ！）
         #   6) 确认最底下（for 循环外面！）保留 return pins
         # -------------------------------------------------------------
-        raise NotImplementedError("请完成 Step 2.2：补全 pin_detector.py 中的 detect_gap_volume_pins()（约 6 行）")
+        gap_pct=(cur_bar["open"]-prev_close)/prev_close *100
+        vol_ratio=cur_bar["volume"]/avg_vol
+        if abs(gap_pct)>=gap_pct_threshold or vol_ratio >=vol_ratio_threshold:
+            pin=build_anomaly_pin(symbol,cur_bar,prev_close,gap_pct,vol_ratio,band,coverage_pct,news_map.get(cur_bar["time"]))
+            pins.append(pin)
 
     return pins
 
@@ -398,16 +405,26 @@ def build_future_horizon(
     bars: list[BarDict],
     corporate_events: dict[str, list[dict[str, Any]]] | None = None,
     horizon_slots: int = 24,
+    visual_slots: int | None = None,
     holidays: set[str] | None = None,
 ) -> dict[str, Any]:
-    """将尚未发生的未来重磅催化投影至右侧水平虚点参考轨（严格执行四类白名单、证据链接与密度上限）."""
+    """将尚未发生的未来重磅催化投影至右侧水平虚点参考轨（支持 1D/1W/1M/1Q 全周期等比映射不丢事件）."""
     if not bars:
         return {"anchor_price": 0.0, "future_dates": [], "events": []}
 
     last_bar = bars[-1]
     last_date = last_bar["time"]
     anchor_price = float(last_bar["close"])
-    future_dates = generate_future_trading_days(last_date, slot_count=horizon_slots, holidays=holidays)
+    # 始终扫描完整 horizon_slots 个未来交易日（默认 24 个交易日 ≈ 5 周），绝不因切到周/月/季线而漏掉中远期催化！
+    scan_days = generate_future_trading_days(last_date, slot_count=horizon_slots, holidays=holidays)
+    eff_visual_slots = max(4, visual_slots if visual_slots is not None else horizon_slots)
+    if eff_visual_slots == horizon_slots:
+        future_dates = scan_days
+    else:
+        future_dates = [
+            scan_days[min(len(scan_days) - 1, round(i * (len(scan_days) - 1) / max(1, eff_visual_slots - 1)))]
+            for i in range(eff_visual_slots)
+        ]
     ev_bundle = corporate_events or {}
 
     candidates: list[dict[str, Any]] = []
@@ -445,9 +462,20 @@ def build_future_horizon(
 
     projected: list[dict[str, Any]] = []
     for idx, ev in enumerate(curated):
-        slot_idx = next((i + 1 for i, d in enumerate(future_dates) if d >= ev["date"]), None)
-        if slot_idx is None:
+        day_idx = next((i + 1 for i, d in enumerate(scan_days) if d >= ev["date"]), None)
+        if day_idx is None:
             continue
+        if eff_visual_slots == len(scan_days):
+            vis_slot = day_idx
+        else:
+            # 在周线/月线/季线视图下，按未来时间先后与交易日跨度平滑映射至右侧视觉槽位，保持全部事件清晰可见
+            vis_slot = max(
+                1,
+                min(
+                    eff_visual_slots,
+                    round(1 + ((day_idx - 1) / max(1, len(scan_days) - 1)) * (eff_visual_slots - 1)),
+                ),
+            )
         is_confirmed = ev.get("confidence", "CONFIRMED") == "CONFIRMED"
         badge = "◆" if is_confirmed else "◇"
         lane = "above" if idx % 2 == 0 else "below"
@@ -458,9 +486,9 @@ def build_future_horizon(
                 "id": f"fut_{clean_sym}_{clean_dt}_{ev['category'].lower()}",
                 "symbol": symbol,
                 "raw_timestamp": ev["date"],
-                "bar_time": future_dates[slot_idx - 1],
-                "future_slot_index": slot_idx,
-                "trading_days_away": slot_idx,
+                "bar_time": scan_days[day_idx - 1],
+                "future_slot_index": vis_slot,
+                "trading_days_away": day_idx,
                 "category": ev["category"],
                 "badge": badge,
                 "is_future": True,
@@ -473,7 +501,7 @@ def build_future_horizon(
                 "facts": {
                     "is_future_catalyst": True,
                     "event_date": ev["date"],
-                    "trading_days_away": slot_idx,
+                    "trading_days_away": day_idx,
                     "anchor_price_ref": anchor_price,
                     "confidence": "CONFIRMED (官宣定档)" if is_confirmed else "EXPECTED (预期窗口)",
                     "curation_track": ev.get("curation_track", "deterministic_calendar"),

@@ -23,6 +23,10 @@ from engine.resampler import load_daily_csv, resample_bars
 from providers.llm_gateway import prepare_pin_attribution_messages
 from providers.us_equity import get_corporate_events
 from storage.secret_vault import load_llm_config, mask_api_key, save_llm_config
+from storage.workspace_store import (
+    append_thread_message,
+    build_isolated_context_messages,
+)
 
 SAMPLE_DIR = Path(__file__).resolve().parents[1] / "data" / "sample"
 
@@ -121,7 +125,14 @@ def test_step2_3_fastapi_bars_pins_visibility_and_weekly_snap(tmp_path: Path) ->
     assert len(body_1d["future_horizon"]["events"]) >= 4
     assert {e["confidence"] for e in body_1d["future_horizon"]["events"]} == {"CONFIRMED", "EXPECTED"}
 
-    # 切换至周线 (1W) 与第二只股票 AAPL，验证图钉自动顺延吸附到周 K 线定格日
+    # 切换至周线 (1W) 与月线 (1M)，验证历史图钉自动吸附且右侧未来催化在多周期下完整保留不丢失！
+    resp_nvda_1w = client.get("/api/bars", params={"symbol": "US:NVDA", "tf": "1W"}).json()
+    resp_nvda_1m = client.get("/api/bars", params={"symbol": "US:NVDA", "tf": "1M"}).json()
+    resp_nvda_1q = client.get("/api/bars", params={"symbol": "US:NVDA", "tf": "1Q"}).json()
+    assert len(resp_nvda_1w["future_horizon"]["events"]) == len(body_1d["future_horizon"]["events"])
+    assert len(resp_nvda_1m["future_horizon"]["events"]) == len(body_1d["future_horizon"]["events"])
+    assert len(resp_nvda_1q["future_horizon"]["events"]) == len(body_1d["future_horizon"]["events"])
+
     resp_aapl_1w = client.get("/api/bars", params={"symbol": "US:AAPL", "tf": "1W"})
     assert resp_aapl_1w.status_code == 200
     aapl_1w = resp_aapl_1w.json()
@@ -250,3 +261,129 @@ def test_future_horizon_curator_guardrails() -> None:
     assert len(events) == 5
     assert [e["lane"] for e in events[:4]] == ["above", "below", "above", "below"]
     assert all(e["facts"]["source_url"] for e in events)
+
+
+def test_workspace_sheets_persistence_and_context_isolation(tmp_path: Path) -> None:
+    """验证 Excel 式多工作表落盘重命名、跨股上下文物理隔离、切回续聊及显式 @表名 跨表桥接."""
+    db_file = tmp_path / "sheets.sqlite3"
+    client = TestClient(create_app(db_path=db_file))
+
+    # 1) 首次读取自动生成『NVDA分析』与『AAPL分析』两张独立工作表
+    init_resp = client.get("/api/workspace/sheets")
+    assert init_resp.status_code == 200
+    sheets = init_resp.json()["sheets"]
+    assert len(sheets) == 2
+    nvda_sheet, aapl_sheet = sheets[0], sheets[1]
+    assert nvda_sheet["active_thread_id"] != aapl_sheet["active_thread_id"]
+
+    # 2) 重命名第一张表为『NVDA核心观察』并在其会话内写入英伟达专属讨论
+    rename_resp = client.post(
+        "/api/workspace/sheets",
+        json={"sheet_id": nvda_sheet["sheet_id"], "name": "NVDA核心观察", "symbol": "US:NVDA", "timeframe": "1W"},
+    )
+    assert rename_resp.json()["sheet"]["name"] == "NVDA核心观察"
+    append_thread_message(
+        db_file,
+        nvda_sheet["active_thread_id"],
+        role="assistant",
+        content="英伟达 $180 支撑与 8月财报跳空 +6.30% 结构完好。",
+        anchor={"symbol": "US:NVDA", "bar_time": "2026-08-27"},
+    )
+
+    # 3) 切到『AAPL分析』发起提问：不加 @ 时，上下文必须为 0 条（绝不混入 NVDA $180 数据！）
+    aapl_hist, bridged_none = build_isolated_context_messages(
+        db_file,
+        thread_id=aapl_sheet["active_thread_id"],
+        expected_symbol="US:AAPL",
+        user_query="苹果近期成交量怎么看？",
+    )
+    assert aapl_hist == []
+    assert bridged_none == []
+
+    # 4) 即使恶意把 NVDA 的 thread_id 塞进 AAPL 请求，服务端硬隔离锁也会拦截清空！
+    blocked_hist, _ = build_isolated_context_messages(
+        db_file,
+        thread_id=nvda_sheet["active_thread_id"],
+        expected_symbol="US:AAPL",
+        user_query="测试越权混用线程",
+    )
+    assert blocked_hist == []
+
+    # 5) 显式输入 '@NVDA核心观察' 时，才按需注入只读跨表摘要
+    bridged_hist, bridged_names = build_isolated_context_messages(
+        db_file,
+        thread_id=aapl_sheet["active_thread_id"],
+        expected_symbol="US:AAPL",
+        user_query="请结合 @NVDA核心观察 对比一下苹果这次财报反应",
+    )
+    assert bridged_names == ["NVDA核心观察"]
+    assert any("英伟达 $180" in m["content"] for m in bridged_hist)
+
+    # 6) 在同一张工作表内直接从 US:NVDA 换成 US:AAPL -> 自动归档旧股并切换新隔离线程
+    switch_resp = client.post(
+        "/api/workspace/sheets",
+        json={"sheet_id": nvda_sheet["sheet_id"], "name": "临时切苹果", "symbol": "US:AAPL", "timeframe": "1D"},
+    )
+    switched_sheet = switch_resp.json()["sheet"]
+    assert switched_sheet["context_switched"] is True
+    assert switched_sheet["active_thread_id"] != nvda_sheet["active_thread_id"]
+
+    # 7) 『🕘 历史会话』可按关键词搜回刚才归档的英伟达会话并携带 K 线锚点，且支持重命名持久化
+    hist_resp = client.get("/api/agent/threads", params={"symbol": "US:NVDA", "q": "180"})
+    assert len(hist_resp.json()["threads"]) == 1
+    old_tid = hist_resp.json()["threads"][0]["thread_id"]
+    assert hist_resp.json()["threads"][0]["anchor"]["bar_time"] == "2026-08-27"
+
+    rename_thr_resp = client.patch(
+        f"/api/agent/threads/{old_tid}",
+        json={"title": "NVDA八月财报跳空复盘"},
+    )
+    assert rename_thr_resp.status_code == 200
+    assert rename_thr_resp.json()["thread"]["title"] == "NVDA八月财报跳空复盘"
+
+    # 8) 验证多模态图片附件在追问接口中正常接收并落盘摘要
+    mm_resp = client.post(
+        "/api/agent/chat-stream",
+        json={
+            "sheet_id": aapl_sheet["sheet_id"],
+            "sheet_name": "AAPL分析",
+            "thread_id": aapl_sheet["active_thread_id"],
+            "symbol": "US:AAPL",
+            "timeframe": "1D",
+            "message": "请看这张毛利率趋势截图",
+            "attachments": [
+                {
+                    "name": "margin_chart.png",
+                    "mime_type": "image/png",
+                    "data_url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+                }
+            ],
+        },
+    )
+    assert mm_resp.status_code == 200
+    assert "margin_chart.png" in mm_resp.text
+
+    # 9) 验证 Chrome 地址栏智能别名解析 (NVDA/nvda/英伟达/Nvidia/GTLB) 与空白新标签页流转
+    for alias in ("NVDA", "nvda", "英伟达", "Nvidia"):
+        r_alias = client.get("/api/bars", params={"symbol": alias, "tf": "1D"})
+        assert r_alias.status_code == 200
+        assert r_alias.json()["symbol"] == "US:NVDA"
+        assert r_alias.json()["symbol_meta"]["name_zh"] == "英伟达"
+
+    s_resp = client.get("/api/symbols/search", params={"q": "gtlb"})
+    assert s_resp.status_code == 200
+    assert any(it["ticker"] == "GTLB" for it in s_resp.json()["items"])
+
+    blank_tab = client.post(
+        "/api/workspace/sheets",
+        json={"name": "新标签页", "symbol": "", "timeframe": "1D"},
+    ).json()["sheet"]
+    assert blank_tab["symbol"] == ""
+    assert blank_tab["name"] == "新标签页"
+
+    upgraded_tab = client.post(
+        "/api/workspace/sheets",
+        json={"sheet_id": blank_tab["sheet_id"], "symbol": "苹果", "timeframe": "1D"},
+    ).json()["sheet"]
+    assert upgraded_tab["symbol"] == "US:AAPL"
+    assert upgraded_tab["name"] == "AAPL分析"

@@ -110,7 +110,12 @@ def prepare_pin_attribution_messages(pin: dict[str, Any]) -> list[dict[str, str]
     #   6) 返回标准双角色消息列表：
     #      return [{"role": "system", "content": system_prompt}, {"role": "user", "content": user_content}]
     # -----------------------------------------------------------------
-    raise NotImplementedError("请完成 Step 2.4：补全 llm_gateway.py 中的 prepare_pin_attribution_messages()（仅 6 行）")
+    if announcement_et and move_start_et and announcement_et >move_start_et:
+        timing_note=f"⚠️ 防倒果为因预警：公告发布{announcement_et}晚于异动起点({move_start_et}),单凭该公告无法解释前半段走势!"
+    else:
+        timing_note="✅ 时间线核验通过：未发现盘中滞后消息强行解释早盘异动。"
+    user_content=build_pin_prompt_body(pin,timing_note,falsify_heading="什么会改变这个判断？")
+    return [{"role":"system","content":system_prompt},{"role":"user","content":user_content}]
 
 
 def _build_local_preview_chunks(pin: dict[str, Any], timing_late: bool) -> list[str]:
@@ -156,31 +161,57 @@ def _build_local_preview_chunks(pin: dict[str, Any], timing_late: bool) -> list[
     ]
 
 
-def iter_openai_compatible_tokens(
+def _extract_usage_summary(usage: dict[str, Any]) -> dict[str, Any]:
+    """解析 OpenRouter / DeepSeek / Gemini 返回的 Token 明细、Prompt Cache 命中率与实时费用."""
+    prompt_tokens = int(usage.get("prompt_tokens") or 0)
+    completion_tokens = int(usage.get("completion_tokens") or 0)
+    details = usage.get("prompt_tokens_details") or {}
+    cached_tokens = int(details.get("cached_tokens") or 0)
+    cache_hit_pct = round(cached_tokens / prompt_tokens * 100, 1) if prompt_tokens > 0 else 0.0
+    return {
+        "prompt_tokens": prompt_tokens,
+        "completion_tokens": completion_tokens,
+        "total_tokens": int(usage.get("total_tokens") or (prompt_tokens + completion_tokens)),
+        "cached_tokens": cached_tokens,
+        "cache_hit_pct": cache_hit_pct,
+        "cache_discount": float(usage.get("cache_discount") or 0.0),
+        "cost": float(usage.get("cost") or 0.0),
+    }
+
+
+def iter_openai_compatible_events(
     base_url: str,
     api_key: str,
     model: str,
-    messages: list[dict[str, str]],
+    messages: list[dict[str, Any]],
+    session_id: str = "",
     transport: httpx.BaseTransport | None = None,
-) -> Iterator[str]:
-    """向 DeepSeek / Qwen / OpenAI 兼容接口发起标准流式请求，逐块产出增量文本."""
+) -> Iterator[dict[str, Any]]:
+    """向 OpenRouter / DeepSeek / Gemini / Qwen 发起流式请求，实时产出增量 token 与末尾缓存命中 usage."""
     endpoint = f"{base_url.rstrip('/')}/chat/completions"
     headers = {
         "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
+        "HTTP-Referer": "http://127.0.0.1:8000",
+        "X-Title": "Visualize_Stock",
     }
-    payload = {
+    payload: dict[str, Any] = {
         "model": model,
         "messages": messages,
         "temperature": 0.2,
         "stream": True,
+        "stream_options": {"include_usage": True},
     }
+    if session_id and "openrouter.ai" in base_url:
+        payload["session_id"] = session_id
+
     with httpx.Client(transport=transport, timeout=45.0) as client:
         with client.stream("POST", endpoint, headers=headers, json=payload) as resp:
             if resp.status_code >= 400:
                 body_preview = resp.read().decode("utf-8", errors="replace")[:240]
                 raise RuntimeError(f"模型接口返回 HTTP {resp.status_code}: {body_preview}")
 
+            sent_thinking = False
             for raw_line in resp.iter_lines():
                 line = raw_line.strip()
                 if not line or not line.startswith("data:"):
@@ -190,32 +221,52 @@ def iter_openai_compatible_tokens(
                     break
                 packet = json.loads(data_str)
                 choices = packet.get("choices") or []
-                if not choices:
-                    continue
-                delta = choices[0].get("delta") or {}
-                piece = delta.get("content")
-                if piece:
-                    yield str(piece)
+                if choices:
+                    delta = choices[0].get("delta") or {}
+                    piece = delta.get("content")
+                    if piece:
+                        yield {"event": "token", "data": {"text": str(piece)}}
+                    elif delta.get("reasoning") and not sent_thinking:
+                        sent_thinking = True
+                        yield {"event": "thinking", "data": {"model": model}}
+                if packet.get("usage"):
+                    yield {"event": "usage", "data": _extract_usage_summary(packet["usage"])}
+
+
+def iter_openai_compatible_tokens(
+    base_url: str,
+    api_key: str,
+    model: str,
+    messages: list[dict[str, str]],
+    transport: httpx.BaseTransport | None = None,
+) -> Iterator[str]:
+    """兼容纯文本片段迭代接口."""
+    for pkt in iter_openai_compatible_events(base_url, api_key, model, messages, transport=transport):
+        if pkt["event"] == "token":
+            yield pkt["data"]["text"]
 
 
 def stream_pin_attribution(
     pin: dict[str, Any],
     llm_cfg: dict[str, Any],
+    session_id: str = "",
     transport: httpx.BaseTransport | None = None,
 ) -> Iterator[dict[str, Any]]:
-    """统一产出图钉归因 SSE 事件字典序列：trace -> token* -> done."""
+    """统一产出图钉归因 SSE 事件字典序列：trace -> token* -> [usage] -> done."""
     messages = prepare_pin_attribution_messages(pin)
     timing_late = "防倒果为因预警" in messages[1]["content"]
     raw_key = (llm_cfg.get("api_key") or "").strip()
+    model_name = llm_cfg.get("model", "deepseek-chat") if raw_key else "local-rule-preview"
 
     yield {
         "event": "trace",
         "data": {
             "mode": "live_llm" if raw_key else "local_preview",
             "provider": llm_cfg.get("provider", "deepseek"),
-            "model": llm_cfg.get("model", "deepseek-chat") if raw_key else "local-rule-preview",
+            "model": model_name,
             "playbook": "abnormal_gap_and_event_v1",
             "timing_guard_triggered": timing_late,
+            "privacy_logged_endpoint": model_name.endswith(":free"),
         },
     }
 
@@ -226,22 +277,135 @@ def stream_pin_attribution(
         return
 
     try:
-        for token in iter_openai_compatible_tokens(
+        for pkt in iter_openai_compatible_events(
             base_url=llm_cfg["base_url"],
             api_key=raw_key,
             model=llm_cfg["model"],
             messages=messages,
+            session_id=session_id,
             transport=transport,
         ):
-            yield {"event": "token", "data": {"text": token}}
+            yield pkt
         yield {"event": "done", "data": {"ok": True, "mode": "live_llm"}}
     except Exception as exc:
         yield {
             "event": "error",
-            "data": {"message": f"调用大模型失败（请检查右上角 🔑 连接中心 Key 或网络）：{exc}"},
+            "data": {"message": f"调用大模型失败（请检查右上角 🔑 连接中心 Key 或限流状态）：{exc}"},
         }
 
 
 def format_sse_event(event: str, data: dict[str, Any]) -> str:
     """将事件名与字典编码为浏览器标准 SSE (Server-Sent Events) 帧文本."""
     return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+
+def stream_isolated_followup(
+    symbol: str,
+    timeframe: str,
+    sheet_name: str,
+    user_query: str,
+    isolated_history: list[dict[str, str]],
+    bridged_sheets: list[str],
+    selected_pin: dict[str, Any] | None,
+    llm_cfg: dict[str, Any],
+    attachments: list[dict[str, str]] | None = None,
+    transport: httpx.BaseTransport | None = None,
+) -> Iterator[dict[str, Any]]:
+    """在当前工作表专属隔离会话内流式回答多轮追问（支持文本 + 图像 + 视频/音频多模态附件输入）."""
+    raw_key = (llm_cfg.get("api_key") or "").strip()
+    valid_atts = [a for a in (attachments or []) if a.get("data_url")]
+    pin_ctx = (
+        f"当前聚焦节点：[{selected_pin.get('badge')}] {selected_pin.get('raw_timestamp')} {selected_pin.get('title')} | facts={json.dumps(selected_pin.get('facts', {}), ensure_ascii=False)}"
+        if selected_pin
+        else "当前未单点图钉，基于画布整体走势回答。"
+    )
+    sys_msg = (
+        f"{get_attribution_system_prompt()}\n"
+        f"【工作表级上下文物理隔离锁】：当前会话仅绑定工作表『{sheet_name}』标的 `{symbol}`（周期 `{timeframe}`）。"
+        f"严禁臆造其他未显式 @引用 标的的价格或结论。\n{pin_ctx}"
+    )
+
+    has_video = False
+    has_audio = False
+    if valid_atts:
+        prompt_text = (
+            user_query.strip()
+            or f"请结合当前工作表标的 `{symbol}` ({timeframe}) 的客观量价背景，详细解读我上传的附件内容，并在末尾给出『### 什么会改变这个判断？』。"
+        )
+        content_parts: list[dict[str, Any]] = [{"type": "text", "text": prompt_text}]
+        for att in valid_atts:
+            mime = str(att.get("mime_type") or "").lower()
+            data_url = str(att.get("data_url") or "")
+            if mime.startswith("video/"):
+                has_video = True
+                content_parts.append({"type": "video_url", "video_url": {"url": data_url}})
+            elif mime.startswith("audio/"):
+                has_audio = True
+                raw_b64 = data_url.split(",", 1)[-1]
+                fmt = "wav" if "wav" in mime else "mp3"
+                content_parts.append({"type": "input_audio", "input_audio": {"data": raw_b64, "format": fmt}})
+            else:
+                content_parts.append({"type": "image_url", "image_url": {"url": data_url}})
+        user_msg_content: str | list[dict[str, Any]] = content_parts
+    else:
+        user_msg_content = user_query
+
+    target_model = llm_cfg.get("model", "deepseek-chat")
+    base_url = llm_cfg.get("base_url", "")
+    # 多模态自动护航：若当前选在纯文本模型上却发了图片/音视频，在 OpenRouter 通道下自动无缝路由至多模态模型
+    if valid_atts and "openrouter.ai" in base_url:
+        low_m = target_model.lower()
+        if has_audio and "omni" not in low_m:
+            target_model = "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free"
+        elif not any(k in low_m for k in ("vl", "omni", "gemini", "particle-1", "gpt-4o", "claude")):
+            target_model = "nvidia/nemotron-3.5-super-vl:free"
+
+    messages: list[dict[str, Any]] = [
+        {"role": "system", "content": sys_msg},
+        *isolated_history,
+        {"role": "user", "content": user_msg_content},
+    ]
+
+    yield {
+        "event": "trace",
+        "data": {
+            "mode": "live_llm" if raw_key else "local_preview",
+            "model": target_model if raw_key else "local-rule-preview",
+            "isolated_sheet": sheet_name,
+            "isolated_symbol": symbol,
+            "history_turns": len(isolated_history),
+            "bridged_sheets": bridged_sheets,
+            "attachment_count": len(valid_atts),
+            "timing_guard_triggered": False,
+        },
+    }
+
+    if not raw_key:
+        bridge_note = (
+            f"（已按需只读桥接跨表摘要：`@{', @'.join(bridged_sheets)}`）"
+            if bridged_sheets
+            else "（已与其它工作表 100% 物理隔离，零跨股串味）"
+        )
+        att_note = f"\n- 📎 已接收多模态附件 `{len(valid_atts)}` 份（{', '.join(a.get('name', '媒体') for a in valid_atts)}）。" if valid_atts else ""
+        preview = (
+            f"> 🔒 **上下文隔离确认**：当前仅在工作表 **`{sheet_name}` (`{symbol} · {timeframe}`)** 专属会话内作答{bridge_note}。\n\n"
+            f"- 收到提问：「{user_query or '解读上传附件'}」{att_note}\n"
+            f"- 结合本会话已记录的 `{len(isolated_history)}` 条上下文与当前聚焦节点 `{selected_pin.get('bar_time') if selected_pin else symbol}`，"
+            f"填入右上角 `🔑 连接中心` Key 后，此处将实时流式输出多模态深度推演与证伪条件。"
+        )
+        yield {"event": "token", "data": {"text": preview}}
+        yield {"event": "done", "data": {"ok": True, "mode": "local_preview"}}
+        return
+
+    try:
+        for pkt in iter_openai_compatible_events(
+            base_url=base_url,
+            api_key=raw_key,
+            model=target_model,
+            messages=messages,
+            transport=transport,
+        ):
+            yield pkt
+        yield {"event": "done", "data": {"ok": True, "mode": "live_llm"}}
+    except Exception as exc:
+        yield {"event": "error", "data": {"message": f"追问调用失败：{exc}"}}

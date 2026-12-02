@@ -33,14 +33,128 @@ BarDict = dict[str, Any]
 DEFAULT_SAMPLE_DIR = Path(__file__).resolve().parents[2] / "data" / "sample"
 NY_TZ = ZoneInfo("America/New_York")
 
+# 高频美股中英文简称、全称与品牌色词典（支持 NVDA / nvda / 英伟达 / Nvidia / GTLB 等任意输入方式毫秒级归一化）
+US_EQUITY_CATALOG: list[dict[str, Any]] = [
+    {"ticker": "NVDA", "name_zh": "英伟达", "name_en": "NVIDIA Corp.", "color": "#76b900", "aliases": ("nvidia", "英伟达", "老黄")},
+    {"ticker": "AAPL", "name_zh": "苹果", "name_en": "Apple Inc.", "color": "#94a3b8", "aliases": ("apple", "苹果")},
+    {"ticker": "GTLB", "name_zh": "GitLab", "name_en": "GitLab Inc.", "color": "#fc6d26", "aliases": ("gitlab", "极狐")},
+    {"ticker": "TSLA", "name_zh": "特斯拉", "name_en": "Tesla Inc.", "color": "#e31937", "aliases": ("tesla", "特斯拉")},
+    {"ticker": "MSFT", "name_zh": "微软", "name_en": "Microsoft Corp.", "color": "#00a4ef", "aliases": ("microsoft", "微软")},
+    {"ticker": "GOOGL", "name_zh": "谷歌", "name_en": "Alphabet Inc.", "color": "#4285f4", "aliases": ("google", "alphabet", "谷歌", "goog")},
+    {"ticker": "AMZN", "name_zh": "亚马逊", "name_en": "Amazon.com Inc.", "color": "#ff9900", "aliases": ("amazon", "亚马逊")},
+    {"ticker": "META", "name_zh": "Meta", "name_en": "Meta Platforms", "color": "#0668e1", "aliases": ("meta", "facebook", "脸书")},
+    {"ticker": "AMD", "name_zh": "超威半导体", "name_en": "Advanced Micro Devices", "color": "#ed1c24", "aliases": ("amd", "超威", "苏妈")},
+    {"ticker": "AVGO", "name_zh": "博通", "name_en": "Broadcom Inc.", "color": "#cc092f", "aliases": ("broadcom", "博通")},
+    {"ticker": "TSM", "name_zh": "台积电", "name_en": "Taiwan Semiconductor", "color": "#ef4444", "aliases": ("tsmc", "台积电")},
+    {"ticker": "NFLX", "name_zh": "奈飞", "name_en": "Netflix Inc.", "color": "#e50914", "aliases": ("netflix", "奈飞", "网飞")},
+    {"ticker": "PLTR", "name_zh": "Palantir", "name_en": "Palantir Technologies", "color": "#38bdf8", "aliases": ("palantir",)},
+    {"ticker": "COIN", "name_zh": "Coinbase", "name_en": "Coinbase Global", "color": "#0052ff", "aliases": ("coinbase",)},
+    {"ticker": "ORCL", "name_zh": "甲骨文", "name_en": "Oracle Corp.", "color": "#f80000", "aliases": ("oracle", "甲骨文")},
+    {"ticker": "CRM", "name_zh": "赛富时", "name_en": "Salesforce Inc.", "color": "#00a1e0", "aliases": ("salesforce", "赛富时")},
+    {"ticker": "SNOW", "name_zh": "Snowflake", "name_en": "Snowflake Inc.", "color": "#29b5e8", "aliases": ("snowflake",)},
+    {"ticker": "NOW", "name_zh": "ServiceNow", "name_en": "ServiceNow Inc.", "color": "#293e40", "aliases": ("servicenow",)},
+    {"ticker": "CVLT", "name_zh": "康沃系统", "name_en": "Commvault Systems", "color": "#ff4f64", "aliases": ("commvault", "康沃", "康沃系统")},
+    {"ticker": "RBRK", "name_zh": "Rubrik", "name_en": "Rubrik Inc.", "color": "#00b4a0", "aliases": ("rubrik",)},
+    {"ticker": "ESTC", "name_zh": "Elastic", "name_en": "Elastic N.V.", "color": "#fec514", "aliases": ("elastic", "elasticsearch")},
+    {"ticker": "MDB", "name_zh": "MongoDB", "name_en": "MongoDB Inc.", "color": "#00ed64", "aliases": ("mongodb", "mongo")},
+    {"ticker": "DDOG", "name_zh": "Datadog", "name_en": "Datadog Inc.", "color": "#632ca6", "aliases": ("datadog",)},
+    {"ticker": "MU", "name_zh": "美光科技", "name_en": "Micron Technology", "color": "#0072ce", "aliases": ("micron", "美光")},
+    {"ticker": "ARM", "name_zh": "Arm", "name_en": "Arm Holdings", "color": "#0091bd", "aliases": ("arm",)},
+    {"ticker": "BABA", "name_zh": "阿里巴巴", "name_en": "Alibaba Group", "color": "#ff6a00", "aliases": ("alibaba", "阿里巴巴", "阿里")},
+    {"ticker": "PDD", "name_zh": "拼多多", "name_en": "PDD Holdings", "color": "#e02e24", "aliases": ("pinduoduo", "temu", "拼多多")},
+    {"ticker": "SPY", "name_zh": "标普500ETF", "name_en": "SPDR S&P 500 ETF", "color": "#10b981", "aliases": ("sp500", "标普500", "标普")},
+    {"ticker": "QQQ", "name_zh": "纳指100ETF", "name_en": "Invesco QQQ Trust", "color": "#8b5cf6", "aliases": ("nasdaq100", "纳斯达克", "纳指")},
+]
+
+_ALIAS_TO_META: dict[str, dict[str, Any]] = {}
+for _item in US_EQUITY_CATALOG:
+    _t = _item["ticker"].lower()
+    _ALIAS_TO_META[_t] = _item
+    _ALIAS_TO_META[f"us:{_t}"] = _item
+    _ALIAS_TO_META[_item["name_zh"].lower()] = _item
+    _ALIAS_TO_META[_item["name_en"].lower()] = _item
+    for _al in _item["aliases"]:
+        _ALIAS_TO_META[_al.lower()] = _item
+
 
 def normalize_symbol(symbol: str) -> tuple[str, str]:
-    """统一标的标识：把 'nvda' / 'NVDA' / 'US:NVDA' 规范化为 ('US:NVDA', 'NVDA')."""
-    clean = symbol.strip().upper()
+    """统一标的标识：支持 'NVDA' / 'nvda' / '英伟达' / 'Nvidia' / 'US:NVDA' 及空白新标签页 ''."""
+    raw = (symbol or "").strip()
+    if not raw:
+        return "", ""
+    low = raw.lower()
+    if low in _ALIAS_TO_META:
+        tk = _ALIAS_TO_META[low]["ticker"]
+        return f"US:{tk}", tk
+    # 前缀模糊匹配英文公司名（如输入 'Nvidia Corp'）
+    for item in US_EQUITY_CATALOG:
+        if low == item["name_en"].split()[0].lower():
+            tk = item["ticker"]
+            return f"US:{tk}", tk
+    clean = raw.upper()
     if ":" in clean:
         market, ticker = clean.split(":", 1)
-        return f"{market}:{ticker}", ticker
+        tk_low = ticker.strip().lower()
+        if tk_low in _ALIAS_TO_META:
+            tk = _ALIAS_TO_META[tk_low]["ticker"]
+            return f"{market}:{tk}", tk
+        return f"{market}:{ticker.strip()}", ticker.strip()
     return f"US:{clean}", clean
+
+
+def get_symbol_meta(symbol: str) -> dict[str, str]:
+    """返回标的展示元数据（代码、中英文名称与真实券商级圆形公司 Logo 地址）."""
+    norm_sym, ticker = normalize_symbol(symbol)
+    if not norm_sym:
+        return {
+            "symbol": "",
+            "ticker": "",
+            "name_zh": "新标签页",
+            "name_en": "",
+            "logo_url": "",
+            "logo_fallback": "",
+        }
+    logo_primary = f"https://assets.parqet.com/logos/symbol/{ticker}?format=png"
+    logo_backup = f"https://financialmodelingprep.com/image-stock/{ticker}.png"
+    hit = _ALIAS_TO_META.get(ticker.lower())
+    if hit:
+        return {
+            "symbol": norm_sym,
+            "ticker": hit["ticker"],
+            "name_zh": hit["name_zh"],
+            "name_en": hit["name_en"],
+            "logo_url": logo_primary,
+            "logo_fallback": logo_backup,
+        }
+    return {
+        "symbol": norm_sym,
+        "ticker": ticker,
+        "name_zh": ticker,
+        "name_en": f"{ticker}.US",
+        "logo_url": logo_primary,
+        "logo_fallback": logo_backup,
+    }
+
+
+def search_symbols(query: str = "", limit: int = 8) -> list[dict[str, str]]:
+    """按代码、中文名、英文名搜索候选美股列表（若输入了词典外的合法美股代码，自动在末尾提供直达项）."""
+    q = (query or "").strip()
+    if not q:
+        return [get_symbol_meta(item["ticker"]) for item in US_EQUITY_CATALOG[:limit]]
+    q_low = q.lower()
+    matches: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for item in US_EQUITY_CATALOG:
+        haystack = [item["ticker"].lower(), item["name_zh"].lower(), item["name_en"].lower(), *item["aliases"]]
+        if any(q_low in h for h in haystack):
+            seen.add(item["ticker"])
+            matches.append(get_symbol_meta(item["ticker"]))
+            if len(matches) >= limit:
+                break
+    clean_upper = q.upper().replace("US:", "").strip()
+    if clean_upper.isalpha() and 1 <= len(clean_upper) <= 6 and clean_upper not in seen:
+        matches.append(get_symbol_meta(clean_upper))
+    return matches[:limit]
 
 
 def classify_us_session(
@@ -177,8 +291,8 @@ SAMPLE_CORPORATE_EVENTS: dict[str, dict[str, list[dict[str, Any]]]] = {
                 "date": "2026-12-20",
                 "after_close": True,
                 "published_et": "2026-12-20 16:20 ET",
-                "title": "未来财报预告占位 (尚未发生)",
-                "summary": "用于验证晚于最新 K 线的未来事件自动返回 None，绝不倒贴制造未来函数。",
+                "title": "FY27Q4 财报预约披露窗口",
+                "summary": "下一财季业绩指引与数据中心机柜交付节奏关键验证节点。",
             },
         ],
         "splits": [
@@ -354,15 +468,19 @@ SESSION_LABELS_ZH = {
 
 
 def get_live_session_status(ts: float | None = None) -> dict[str, Any]:
-    """实时返回美东当前所处的 Nasdaq / NYSE Arca 23/5 子时段状态（供画布竖向呼吸阴影带着色）."""
+    """实时返回美东当前开休市状态与精确到秒的美东时间标签."""
     now_ts = time.time() if ts is None else ts
     session_code = classify_us_session(now_ts)
     dt_et = datetime.fromtimestamp(now_ts, tz=NY_TZ)
+    is_trading = session_code != "clearing_pause"
+    et_hms = dt_et.strftime("%H时%M分%S秒")
+    label_zh = f"交易中 🟢 美东时间 {et_hms}" if is_trading else f"休市中 ⚪ 美东时间 {et_hms}"
     return {
         "session": session_code,
-        "is_trading": session_code != "clearing_pause",
-        "label_zh": SESSION_LABELS_ZH.get(session_code, session_code),
-        "et_clock": dt_et.strftime("%Y-%m-%d %H:%M ET"),
+        "is_trading": is_trading,
+        "label_zh": label_zh,
+        "detail_zh": SESSION_LABELS_ZH.get(session_code, session_code),
+        "et_clock": dt_et.strftime("%Y-%m-%d %H:%M:%S ET"),
     }
 
 
@@ -371,7 +489,13 @@ def get_corporate_events(symbol: str) -> dict[str, list[dict[str, Any]]]:
     norm_sym, _ = normalize_symbol(symbol)
     raw = SAMPLE_CORPORATE_EVENTS.get(norm_sym)
     if not raw:
-        return {"earnings": [], "splits": [], "dividends": [], "news": [], "future_catalysts": []}
+        # 对词典外任意美股（如 GTLB / TSLA），默认挂载全市场共性美联储 FOMC 与四巫日宏观前瞻路标
+        macro_future = [
+            dict(item)
+            for item in SAMPLE_CORPORATE_EVENTS["US:AAPL"]["future_catalysts"]
+            if item.get("category") in ("M", "I")
+        ]
+        return {"earnings": [], "splits": [], "dividends": [], "news": [], "future_catalysts": macro_future}
     return {
         "earnings": [dict(item) for item in raw.get("earnings", [])],
         "splits": [dict(item) for item in raw.get("splits", [])],

@@ -23,12 +23,18 @@ from engine.pin_detector import (
     compute_volume_band_series,
 )
 from engine.resampler import SUPPORTED_TIMEFRAMES, resample_bars
-from providers.llm_gateway import format_sse_event, stream_pin_attribution
+from providers.llm_gateway import (
+    format_sse_event,
+    stream_isolated_followup,
+    stream_pin_attribution,
+)
 from providers.us_equity import (
     fetch_daily_bars,
     get_corporate_events,
     get_live_session_status,
+    get_symbol_meta,
     normalize_symbol,
+    search_symbols,
 )
 from storage.bars_store import (
     find_missing_weekdays,
@@ -39,6 +45,17 @@ from storage.secret_vault import (
     PROVIDER_PRESETS,
     load_llm_config,
     save_llm_config,
+)
+from storage.workspace_store import (
+    append_thread_message,
+    build_isolated_context_messages,
+    create_new_thread,
+    delete_sheet,
+    ensure_default_sheets,
+    get_thread_detail,
+    list_threads,
+    rename_thread,
+    save_sheet,
 )
 
 DEFAULT_DB_PATH = Path(__file__).resolve().parents[2] / "data" / "market_bars.sqlite3"
@@ -55,6 +72,38 @@ class LLMConfigRequest(BaseModel):
 
 class PinExplainRequest(BaseModel):
     pin: dict[str, Any]
+    sheet_id: str = ""
+    thread_id: str = ""
+
+
+class SheetSaveRequest(BaseModel):
+    sheet_id: str | None = None
+    name: str | None = None
+    symbol: str = "US:NVDA"
+    timeframe: str = "1D"
+    state: dict[str, Any] | None = None
+
+
+class NewThreadRequest(BaseModel):
+    sheet_id: str
+    symbol: str
+    timeframe: str = "1D"
+    title: str = ""
+
+
+class ThreadRenameRequest(BaseModel):
+    title: str
+
+
+class ChatFollowupRequest(BaseModel):
+    sheet_id: str
+    sheet_name: str = "当前工作表"
+    thread_id: str
+    symbol: str
+    timeframe: str = "1D"
+    message: str = ""
+    attachments: list[dict[str, str]] = []
+    selected_pin: dict[str, Any] | None = None
 
 
 def create_app(
@@ -84,19 +133,31 @@ def create_app(
             "missing_days": missing_days,
         }
 
+    @app.get("/api/symbols/search")
+    def api_search_symbols(q: str = Query(default="", description="代码/中文简称/英文公司名")) -> dict[str, Any]:
+        """支持 NVDA / nvda / 英伟达 / Nvidia / GTLB 实时模糊搜索与补全."""
+        return {"items": search_symbols(q, limit=8)}
+
     @app.get("/api/bars")
     def get_bars(
-        symbol: str = Query(default="US:NVDA", description="股票代码，如 US:NVDA 或 US:AAPL"),
+        symbol: str = Query(default="US:NVDA", description="股票代码或中英文简称，如 NVDA / 英伟达 / Nvidia / GTLB"),
         tf: str = Query(default="1D", description="目标周期：1D / 1W / 1M / 1Q"),
     ) -> dict[str, Any]:
-        """点击网页周期或标的按钮时触发：读库 -> 实时聚合 -> 挂载 E/S/D/! 图钉与量能参考带."""
+        """点击网页周期或地址栏输入股票时触发：读库 -> 实时聚合 -> 挂载 E/S/D/! 图钉与量能参考带."""
         if tf not in SUPPORTED_TIMEFRAMES:
             raise HTTPException(status_code=400, detail=f"不支持的周期 {tf}，仅支持 {SUPPORTED_TIMEFRAMES}")
 
         norm_sym, _ = normalize_symbol(symbol)
+        if not norm_sym:
+            raise HTTPException(status_code=400, detail="请输入有效的股票代码或简称")
         daily_bars = load_stored_daily_bars(active_db, norm_sym)
         if not daily_bars:
-            seeded = fetch_daily_bars(norm_sym, prefer_offline=True)
+            try:
+                seeded = fetch_daily_bars(norm_sym, prefer_offline=True)
+            except Exception as exc:
+                raise HTTPException(status_code=404, detail=f"未找到美股标的 '{symbol}' 的行情数据（请检查代码或简称）") from exc
+            if not seeded:
+                raise HTTPException(status_code=404, detail=f"标的 '{symbol}' 暂无日线数据")
             save_daily_bars(active_db, norm_sym, seeded)
             daily_bars = load_stored_daily_bars(active_db, norm_sym)
 
@@ -105,7 +166,14 @@ def create_app(
         missing_days=find_missing_weekdays(daily_bars)
 
         events = get_corporate_events(norm_sym)
-        future_horizon = build_future_horizon(norm_sym, bars, events, horizon_slots=24 if tf == "1D" else 8)
+        vis_slots_by_tf = {"1D": 24, "1W": 14, "1M": 6, "1Q": 4}
+        future_horizon = build_future_horizon(
+            norm_sym,
+            bars,
+            events,
+            horizon_slots=24,
+            visual_slots=vis_slots_by_tf.get(tf, 12),
+        )
 
         # -----------------------------------------------------------------
         # 🌱 Step 2.3 温柔填空（仅需把下方 3 行默认空值替换成 3~4 行真实调用，让历史 E/S/D/! 图钉与量能带上屏！）
@@ -118,12 +186,13 @@ def create_app(
         #       2) volume_band = compute_volume_band_series(bars)
         #       3) default_pin_count = sum(1 for p in pins if p["default_visible"])
         # -----------------------------------------------------------------
-        pins: list[dict[str, Any]] = []
-        volume_band: dict[str, Any] = {}
-        default_pin_count = 0
+        pins=build_all_pins(norm_sym,bars,events)
+        volume_band=compute_volume_band_series(bars)
+        default_pin_count=sum(1 for p in pins if p["default_visible"])
 
         return {
             "symbol": norm_sym,
+            "symbol_meta": get_symbol_meta(norm_sym),
             "timeframe": tf,
             "daily_count": len(daily_bars),
             "bar_count": len(bars),
@@ -156,11 +225,94 @@ def create_app(
         )
         return {"ok": True, "config": saved}
 
+    @app.get("/api/workspace/sheets")
+    def api_list_sheets() -> dict[str, Any]:
+        """读取全部本地持久化的类 Excel 分析工作表及其当前激活会话."""
+        sheets = ensure_default_sheets(active_db)
+        first_tid = sheets[0]["active_thread_id"] if sheets else ""
+        active_thread = get_thread_detail(active_db, first_tid) if first_tid else None
+        return {"sheets": sheets, "initial_thread": active_thread}
+
+    @app.post("/api/workspace/sheets")
+    def api_save_sheet(req: SheetSaveRequest) -> dict[str, Any]:
+        """新建、重命名或自动保存工作表状态；若同页换股则自动切换至隔离新会话."""
+        saved = save_sheet(
+            db_path=active_db,
+            sheet_id=req.sheet_id,
+            name=req.name,
+            symbol=req.symbol,
+            timeframe=req.timeframe,
+            state=req.state,
+        )
+        thread = get_thread_detail(active_db, saved["active_thread_id"])
+        return {"sheet": saved, "thread": thread, "sheets": ensure_default_sheets(active_db)}
+
+    @app.delete("/api/workspace/sheets/{sheet_id}")
+    def api_delete_sheet(sheet_id: str) -> dict[str, Any]:
+        """删除指定工作表（至少保留 1 张）."""
+        remaining = delete_sheet(active_db, sheet_id)
+        return {"sheets": remaining}
+
+    @app.get("/api/agent/threads")
+    def api_list_threads(
+        symbol: str = Query(default="", description="按标的过滤；留空则查全部标的"),
+        sheet_id: str = Query(default="", description="按工作表过滤"),
+        q: str = Query(default="", description="搜索聊天关键词"),
+    ) -> dict[str, Any]:
+        """查询『🕘 历史会话』列表（支持仅看当前标的或全局搜索）."""
+        items = list_threads(
+            active_db,
+            symbol=symbol or None,
+            sheet_id=sheet_id or None,
+            query=q,
+        )
+        return {"threads": items}
+
+    @app.post("/api/agent/threads")
+    def api_create_thread(req: NewThreadRequest) -> dict[str, Any]:
+        """点击『➕ 新对话』时在当前工作表下开启全新隔离会话."""
+        created = create_new_thread(
+            active_db,
+            sheet_id=req.sheet_id,
+            symbol=req.symbol,
+            timeframe=req.timeframe,
+            title=req.title,
+        )
+        return {"thread": created}
+
+    @app.get("/api/agent/threads/{thread_id}")
+    def api_get_thread(
+        thread_id: str,
+        activate_sheet_id: str = Query(default="", description="若传入则同步绑定至该工作表"),
+    ) -> dict[str, Any]:
+        """点击某条历史记录时读取完整消息与当时画布锚点（实现图文双向回到现场）."""
+        detail = get_thread_detail(
+            active_db,
+            thread_id,
+            activate_on_sheet=activate_sheet_id or None,
+        )
+        if not detail:
+            raise HTTPException(status_code=404, detail="未找到该历史会话")
+        return {"thread": detail}
+
+    @app.patch("/api/agent/threads/{thread_id}")
+    def api_rename_thread(thread_id: str, req: ThreadRenameRequest) -> dict[str, Any]:
+        """在『🕘 历史会话』列表中重命名指定会话标题并持久化."""
+        updated = rename_thread(active_db, thread_id, req.title)
+        if not updated:
+            raise HTTPException(status_code=404, detail="未找到该历史会话")
+        return {"thread": updated}
+
     @app.post("/api/agent/pin-stream")
     def explain_pin_stream(req: PinExplainRequest) -> StreamingResponse:
-        """点击左图任意 E/S/D/! 图钉时触发，以 SSE 流式把右侧 Agent 归因推给网页."""
+        """点击左图任意图钉或未来催化时触发，SSE 流式推送并自动存入当前工作表的隔离会话."""
         llm_cfg = load_llm_config(active_db, include_raw_key=True)
-        event_iter = stream_pin_attribution(req.pin, llm_cfg, transport=llm_transport)
+        event_iter = stream_pin_attribution(
+            req.pin,
+            llm_cfg,
+            session_id=req.thread_id,
+            transport=llm_transport,
+        )
 
         # 提前拉取第 1 帧 trace：若 Step 2.4 尚未填写，能直接返回清晰可读的错误提示
         try:
@@ -168,10 +320,104 @@ def create_app(
         except NotImplementedError as exc:
             raise HTTPException(status_code=501, detail=str(exc)) from exc
 
+        pin = req.pin
+        anchor = {
+            "symbol": pin.get("symbol", ""),
+            "bar_time": pin.get("bar_time", ""),
+            "raw_timestamp": pin.get("raw_timestamp", ""),
+            "pin_id": pin.get("id", ""),
+            "category": pin.get("category", ""),
+            "is_future": bool(pin.get("is_future", False)),
+        }
+        user_turn_text = f"请解读 [{pin.get('badge', pin.get('category'))}] {pin.get('raw_timestamp')} · {pin.get('title')}"
+        if req.thread_id:
+            append_thread_message(
+                active_db,
+                req.thread_id,
+                role="user",
+                content=user_turn_text,
+                anchor=anchor,
+                suggested_title=f"[{pin.get('badge', pin.get('category'))}] {pin.get('raw_timestamp')} {pin.get('title', '')[:16]}",
+            )
+
         def _sse_generator() -> Iterator[str]:
+            collected: list[str] = []
             yield format_sse_event(first_packet["event"], first_packet["data"])
             for packet in event_iter:
+                if packet["event"] == "token":
+                    collected.append(packet["data"].get("text", ""))
                 yield format_sse_event(packet["event"], packet["data"])
+            if req.thread_id and collected:
+                append_thread_message(
+                    active_db,
+                    req.thread_id,
+                    role="assistant",
+                    content="".join(collected),
+                    anchor=anchor,
+                )
+
+        return StreamingResponse(
+            _sse_generator(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    @app.post("/api/agent/chat-stream")
+    def followup_chat_stream(req: ChatFollowupRequest) -> StreamingResponse:
+        """在当前工作表的物理隔离会话内进行多轮自由追问（支持图片/音视频附件与 @表名 跨表对比）."""
+        norm_sym, _ = normalize_symbol(req.symbol)
+        isolated_hist, bridged = build_isolated_context_messages(
+            active_db,
+            thread_id=req.thread_id,
+            expected_symbol=norm_sym,
+            user_query=req.message,
+        )
+        anchor = {
+            "symbol": norm_sym,
+            "timeframe": req.timeframe,
+            "bar_time": req.selected_pin.get("bar_time", "") if req.selected_pin else "",
+            "pin_id": req.selected_pin.get("id", "") if req.selected_pin else "",
+        }
+        att_names = [str(a.get("name") or "附件") for a in req.attachments if a.get("data_url")]
+        att_prefix = f"[📎 {', '.join(att_names)}] " if att_names else ""
+        persisted_msg = f"{att_prefix}{req.message}".strip() or "[📎 上传多模态附件]"
+        append_thread_message(
+            active_db,
+            req.thread_id,
+            role="user",
+            content=persisted_msg,
+            anchor=anchor,
+            suggested_title=(req.message.strip() or f"附件解读: {att_names[0]}" if att_names else "新对话")[:22],
+        )
+
+        llm_cfg = load_llm_config(active_db, include_raw_key=True)
+        event_iter = stream_isolated_followup(
+            symbol=norm_sym,
+            timeframe=req.timeframe,
+            sheet_name=req.sheet_name,
+            user_query=req.message,
+            isolated_history=isolated_hist,
+            bridged_sheets=bridged,
+            selected_pin=req.selected_pin,
+            llm_cfg=llm_cfg,
+            attachments=req.attachments,
+            transport=llm_transport,
+        )
+
+        def _sse_generator() -> Iterator[str]:
+            collected: list[str] = []
+            for packet in event_iter:
+                if packet["event"] == "token":
+                    collected.append(packet["data"].get("text", ""))
+                yield format_sse_event(packet["event"], packet["data"])
+            if collected:
+                append_thread_message(
+                    active_db,
+                    req.thread_id,
+                    role="assistant",
+                    content="".join(collected),
+                    anchor=anchor,
+                )
 
         return StreamingResponse(
             _sse_generator(),
