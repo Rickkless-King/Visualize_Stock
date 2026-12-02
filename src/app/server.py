@@ -1,4 +1,4 @@
-"""Stage 02 · FastAPI 后端服务入口 (串联取数 -> SQLite 防重 -> 重采样 -> E/S/D/! 图钉与量能带 -> 右侧真 Agent SSE 归因).
+"""Stage 02 ~ Stage 03 · FastAPI 后端服务入口 (取数防重 -> 多周期重采样 -> 图钉/未来催化 -> Agent 1.0 归因 & Agent 2.0 ReAct 边说边画).
 
 启动方式（在项目根目录激活 .venv 后）：
     uvicorn app.server:app --reload --app-dir src
@@ -17,12 +17,20 @@ from fastapi.responses import FileResponse, StreamingResponse
 import httpx
 from pydantic import BaseModel
 
+from agent.orchestrator import (
+    is_structure_replay_intent,
+    stream_price_action_replay,
+)
 from engine.pin_detector import (
     build_all_pins,
     build_future_horizon,
     compute_volume_band_series,
 )
 from engine.resampler import SUPPORTED_TIMEFRAMES, resample_bars
+from engine.structure_detector import (
+    build_structure_caliper,
+    find_trendline_divergence,
+)
 from providers.llm_gateway import (
     format_sse_event,
     stream_isolated_followup,
@@ -45,6 +53,11 @@ from storage.secret_vault import (
     PROVIDER_PRESETS,
     load_llm_config,
     save_llm_config,
+)
+from storage.snapshot_store import (
+    get_canvas_snapshot,
+    list_canvas_snapshots,
+    save_canvas_snapshot,
 )
 from storage.workspace_store import (
     append_thread_message,
@@ -96,14 +109,35 @@ class ThreadRenameRequest(BaseModel):
 
 
 class ChatFollowupRequest(BaseModel):
-    sheet_id: str
+    sheet_id: str = ""
     sheet_name: str = "当前工作表"
-    thread_id: str
-    symbol: str
+    thread_id: str = ""
+    symbol: str = "US:NVDA"
     timeframe: str = "1D"
     message: str = ""
     attachments: list[dict[str, str]] = []
     selected_pin: dict[str, Any] | None = None
+
+
+class StructureReplayRequest(BaseModel):
+    symbol: str = "US:NVDA"
+    timeframe: str = "1D"
+    sheet_id: str = ""
+    thread_id: str = ""
+    message: str = "把近三个月走势分三步边讲边画给我"
+    lookback: int = 68
+
+
+class TrendlineForkRequest(BaseModel):
+    symbol: str = "US:NVDA"
+    timeframe: str = "1D"
+    sheet_id: str = ""
+    thread_id: str = ""
+    snapshot_id: str = ""
+    ai_line: dict[str, Any]
+    new_p1: dict[str, Any] | None = None
+    new_p2: dict[str, Any]
+    ai_drawings: list[dict[str, Any]] = []
 
 
 def create_app(
@@ -362,10 +396,235 @@ def create_app(
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
 
+    def _load_resampled_bars(symbol: str, tf: str) -> tuple[str, list[dict[str, Any]]]:
+        """供 Stage 03 几何卡尺、边说边画与分歧计算复用的内部读库聚合助手."""
+        if tf not in SUPPORTED_TIMEFRAMES:
+            raise HTTPException(status_code=400, detail=f"不支持的周期 {tf}")
+        norm_sym, _ = normalize_symbol(symbol)
+        if not norm_sym:
+            raise HTTPException(status_code=400, detail="请输入有效的股票代码或简称")
+        daily_bars = load_stored_daily_bars(active_db, norm_sym)
+        if not daily_bars:
+            seeded = fetch_daily_bars(norm_sym, prefer_offline=True)
+            if not seeded:
+                raise HTTPException(status_code=404, detail=f"标的 '{symbol}' 暂无日线数据")
+            save_daily_bars(active_db, norm_sym, seeded)
+            daily_bars = load_stored_daily_bars(active_db, norm_sym)
+        return norm_sym, resample_bars(daily_bars, tf)
+
+    def _build_replay_streaming_response(
+        norm_sym: str,
+        tf: str,
+        bars: list[dict[str, Any]],
+        user_query: str,
+        sheet_id: str,
+        thread_id: str,
+        lookback: int = 68,
+    ) -> StreamingResponse:
+        llm_cfg = load_llm_config(active_db, include_raw_key=True)
+        event_iter = stream_price_action_replay(
+            db_path=active_db,
+            symbol=norm_sym,
+            timeframe=tf,
+            bars=bars,
+            user_query=user_query,
+            llm_cfg=llm_cfg,
+            sheet_id=sheet_id,
+            thread_id=thread_id,
+            lookback=lookback,
+            transport=llm_transport,
+        )
+        try:
+            first_packet = next(event_iter)
+        except NotImplementedError as exc:
+            raise HTTPException(status_code=501, detail=str(exc)) from exc
+
+        anchor: dict[str, Any] = {
+            "symbol": norm_sym,
+            "timeframe": tf,
+            "bar_time": bars[-1]["time"] if bars else "",
+            "snapshot_id": first_packet["data"].get("snapshot_id", ""),
+        }
+        if thread_id:
+            append_thread_message(
+                active_db,
+                thread_id,
+                role="user",
+                content=user_query.strip() or f"把 {norm_sym} 近三个月走势分三步边讲边画给我",
+                anchor=anchor,
+                suggested_title=f"🎨 {norm_sym.replace('US:', '')} 走势结构边说边画",
+            )
+
+        def _sse_gen() -> Iterator[str]:
+            collected: list[str] = []
+            replay_meta: dict[str, Any] = dict(anchor)
+            yield format_sse_event(first_packet["event"], first_packet["data"])
+            for packet in event_iter:
+                if packet["event"] == "replay_plan":
+                    replay_meta["replay_steps"] = packet["data"].get("steps", [])
+                    replay_meta["snapshot_id"] = packet["data"].get("snapshot_id", "")
+                elif packet["event"] == "token":
+                    collected.append(packet["data"].get("text", ""))
+                yield format_sse_event(packet["event"], packet["data"])
+            if thread_id and collected:
+                append_thread_message(
+                    active_db,
+                    thread_id,
+                    role="assistant",
+                    content="".join(collected),
+                    anchor=replay_meta,
+                )
+
+        return StreamingResponse(
+            _sse_gen(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    @app.get("/api/canvas/caliper")
+    def api_get_structure_caliper(
+        symbol: str = Query(default="US:NVDA", description="股票代码或简称"),
+        tf: str = Query(default="1D", description="周期 1D/1W/1M/1Q"),
+        lookback: int = Query(default=68, ge=15, le=251),
+    ) -> dict[str, Any]:
+        """Stage 03 · Step 3.1 核验接口：返回 Python 提取的波峰波谷、缺口带与 MM 等距尺坐标."""
+        norm_sym, bars = _load_resampled_bars(symbol, tf)
+        try:
+            caliper = build_structure_caliper(norm_sym, bars, lookback=lookback)
+        except NotImplementedError as exc:
+            raise HTTPException(status_code=501, detail=str(exc)) from exc
+        return {"symbol": norm_sym, "timeframe": tf, "caliper": caliper}
+
+    @app.post("/api/agent/replay-stream")
+    @app.post("/api/chat/stream")
+    def api_agent_replay_stream(req: StructureReplayRequest) -> StreamingResponse:
+        """Stage 03 · Step 3.2：Agent 2.0 多轮 ReAct + 5 把几何画笔『边说边画』SSE 接口."""
+        norm_sym, bars = _load_resampled_bars(req.symbol, req.timeframe)
+        return _build_replay_streaming_response(
+            norm_sym=norm_sym,
+            tf=req.timeframe,
+            bars=bars,
+            user_query=req.message,
+            sheet_id=req.sheet_id,
+            thread_id=req.thread_id,
+            lookback=req.lookback,
+        )
+
+    @app.post("/api/canvas/fork-trendline")
+    def api_fork_trendline(req: TrendlineForkRequest) -> dict[str, Any]:
+        """Stage 03 · Step 3.3：拖拽趋势线锚点另存为灰色虚线（0 Token）+ 计算破位分歧日 + 更新时间胶囊快照."""
+        norm_sym, bars = _load_resampled_bars(req.symbol, req.timeframe)
+        bar_by_time = {str(b["time"]): b for b in bars}
+
+        p1 = dict(req.new_p1 or req.ai_line.get("p1") or {})
+        raw_p2 = dict(req.new_p2)
+        t2 = str(raw_p2.get("time") or "")
+        p2_price = round(float(raw_p2.get("price") or 0.0), 2)
+        if t2 in bar_by_time and raw_p2.get("snap_to_wick", True):
+            b2 = bar_by_time[t2]
+            lo2, hi2 = float(b2["low"]), float(b2["high"])
+            p2_price = round(lo2 if abs(p2_price - lo2) <= abs(p2_price - hi2) else hi2, 2)
+        p2 = {"time": t2, "price": p2_price}
+        if p1.get("time", "") > p2["time"]:
+            p1, p2 = p2, p1
+
+        ai_id = str(req.ai_line.get("id") or "tl_support_01")
+        user_line = {
+            "id": f"{ai_id}_user_fork",
+            "parent_id": ai_id,
+            "type": "trendline",
+            "tool": "draw_trendline",
+            "p1": p1,
+            "p2": p2,
+            "extend_right": True,
+            "style": "dashed",
+            "color": "#94a3b8",
+            "label": f"我的主观参考线 ({p2['time'][5:]} ${p2['price']})",
+            "is_user_fork": True,
+            "step_index": int(req.ai_line.get("step_index") or 2),
+        }
+
+        orig_p2 = req.ai_line.get("p2") or {}
+        orig_price2 = float(orig_p2.get("price") or p2_price)
+        if p2_price < orig_price2:
+            slope_note = (
+                f"你将第二个锚点挪到了 `{p2['time']}` 针尖 `${p2_price:.2f}`"
+                f"（低于原锚点 `${orig_price2:.2f}`），因此你的灰色虚线斜率更平缓、容错缓冲更大。"
+            )
+        elif p2_price > orig_price2:
+            slope_note = (
+                f"你将第二个锚点上移到了 `{p2['time']}` 针尖 `${p2_price:.2f}`"
+                f"（高于原锚点 `${orig_price2:.2f}`），因此你的灰色虚线斜率更陡峭、破位预警更敏感。"
+            )
+        else:
+            slope_note = f"第二个锚点保持在 `{p2['time']}` `${p2_price:.2f}`，两条趋势线斜率一致。"
+
+        step_pending_hint = ""
+        try:
+            divergence = find_trendline_divergence(bars, req.ai_line, user_line)
+        except NotImplementedError as exc:
+            divergence = None
+            step_pending_hint = str(exc)
+
+        existing_snap = get_canvas_snapshot(active_db, req.snapshot_id) if req.snapshot_id else None
+        ai_drawings = req.ai_drawings or (existing_snap["ai_drawings"] if existing_snap else [req.ai_line])
+        as_of_time = (
+            existing_snap["as_of_bar_time"]
+            if existing_snap
+            else (bars[-1]["time"] if bars else "")
+        )
+        snapshot = save_canvas_snapshot(
+            db_path=active_db,
+            symbol=norm_sym,
+            timeframe=req.timeframe,
+            as_of_bar_time=as_of_time,
+            ai_drawings=ai_drawings,
+            user_fork_drawings=[user_line],
+            divergence=divergence,
+            sheet_id=req.sheet_id,
+            thread_id=req.thread_id,
+            snapshot_id=req.snapshot_id or None,
+        )
+
+        return {
+            "ok": True,
+            "zero_token": True,
+            "user_line": user_line,
+            "slope_note": slope_note,
+            "divergence": divergence,
+            "step_pending_hint": step_pending_hint,
+            "snapshot": snapshot,
+        }
+
+    @app.get("/api/canvas/snapshots")
+    def api_list_snapshots(
+        symbol: str = Query(default="", description="按标的过滤"),
+    ) -> dict[str, Any]:
+        norm_sym, _ = normalize_symbol(symbol) if symbol else ("", "")
+        return {"snapshots": list_canvas_snapshots(active_db, symbol=norm_sym or None)}
+
+    @app.get("/api/canvas/snapshots/{snapshot_id}")
+    def api_get_snapshot(snapshot_id: str) -> dict[str, Any]:
+        snap = get_canvas_snapshot(active_db, snapshot_id)
+        if not snap:
+            raise HTTPException(status_code=404, detail="未找到该时间胶囊快照")
+        return {"snapshot": snap}
+
     @app.post("/api/agent/chat-stream")
     def followup_chat_stream(req: ChatFollowupRequest) -> StreamingResponse:
-        """在当前工作表的物理隔离会话内进行多轮自由追问（支持图片/音视频附件与 @表名 跨表对比）."""
+        """在当前工作表的物理隔离会话内进行多轮自由追问（支持边说边画结构复盘、图片/音视频附件与 @表名 跨表对比）."""
         norm_sym, _ = normalize_symbol(req.symbol)
+        if not req.attachments and is_structure_replay_intent(req.message):
+            _, bars = _load_resampled_bars(norm_sym, req.timeframe)
+            return _build_replay_streaming_response(
+                norm_sym=norm_sym,
+                tf=req.timeframe,
+                bars=bars,
+                user_query=req.message,
+                sheet_id=req.sheet_id,
+                thread_id=req.thread_id,
+            )
+
         isolated_hist, bridged = build_isolated_context_messages(
             active_db,
             thread_id=req.thread_id,

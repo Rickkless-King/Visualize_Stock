@@ -594,6 +594,46 @@
     .msg-media-grid img { max-width: 180px; max-height: 130px; border-radius: 6px; border: 1px solid rgba(147, 197, 253, 0.4); }
     .msg-media-grid video { max-width: 210px; max-height: 140px; border-radius: 6px; border: 1px solid rgba(147, 197, 253, 0.4); }
 
+    /* Stage 03: 分步『边说边画』聚光灯卡片与锚点分歧跳转卡 */
+    .replay-steps-wrap { display: flex; flex-direction: column; gap: 7px; margin-top: 4px; }
+    .replay-step-card {
+      padding: 7px 9px;
+      border-radius: 7px;
+      background: rgba(15, 23, 42, 0.78);
+      border: 1px solid rgba(51, 65, 85, 0.85);
+      border-left: 3px solid #3b82f6;
+      cursor: pointer;
+      transition: background 0.15s, border-color 0.15s, box-shadow 0.15s;
+    }
+    .replay-step-card:hover {
+      background: rgba(30, 41, 59, 0.88);
+      border-color: rgba(96, 165, 250, 0.72);
+    }
+    .replay-step-card.spotlight-active {
+      background: rgba(14, 116, 144, 0.22);
+      border-color: #22d3ee;
+      border-left-color: #22d3ee;
+      box-shadow: 0 0 0 1px rgba(34, 211, 238, 0.35);
+    }
+    .replay-step-head {
+      display: flex; align-items: center; justify-content: space-between; gap: 6px;
+      font-weight: 700; color: #93c5fd; font-size: 12px; margin-bottom: 3px;
+    }
+    .replay-step-bar {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px;
+      margin-top: 6px; padding-top: 6px; border-top: 1px dashed rgba(59, 130, 246, 0.28);
+    }
+    .fork-feedback-card {
+      background: rgba(15, 23, 42, 0.92);
+      border: 1px solid rgba(148, 163, 184, 0.45);
+      border-left: 3px solid #94a3b8;
+      border-radius: 7px;
+      padding: 8px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
     .copilot-dock {
       padding: 8px 10px;
       border-top: 1px solid var(--border);
@@ -717,6 +757,7 @@
         <button id="btnBandToggle" class="btn band-toggle" title="叠加前20周期 P10~P90 成交量参考带">📊 量能带</button>
         <button id="btnHorizonView" class="btn btn-cyan" title="聚焦『过去K线 ⇄ 当下 ⇄ 未来催化时间轴』">🔭 过去⇄未来</button>
         <button id="btnFullHistory" class="btn" title="缩放查看完整区间">🌐 全景</button>
+        <button id="btnClearDrawings" class="btn" style="display:none;color:#fca5a5;" title="清除当前复盘画线与主观参考线（底图 K 线毫发无损）">🧹 清除画线</button>
       </div>
     </div>
   </div>
@@ -761,6 +802,7 @@
           <div style="display:flex;gap:6px;align-items:center;">
             <button class="tab-pill active" id="tabPinFacts">📌 图钉/催化客观事实卡</button>
             <button class="tab-pill" id="tabBarAudit">🔍 K线底层合成核对表</button>
+            <button class="tab-pill" id="tabCaliperAudit">📐 拐点几何卡尺</button>
             <button class="tab-pill" id="tabDevDiag">📡 数据体检与API链路</button>
             <span id="bandStatLabel" style="font-size:11px;color:#67e8f9;margin-left:6px;font-family:ui-monospace,Consolas,monospace;"></span>
           </div>
@@ -896,6 +938,15 @@
       copilotWidth: Number(localStorage.getItem('vs_copilot_width') || 0),
       historyScope: 'current',
       pinHitBoxes: [],
+      anchorHitBoxes: [],
+      anchorDragState: null,
+      aiDrawings: [],
+      userForkDrawings: [],
+      unlockedStep: 3,
+      spotlightIds: null,
+      activeSnapshotId: '',
+      divergenceInfo: null,
+      caliperData: null,
       dragState: null,
       pendingAttachments: [],
       presets: {},
@@ -994,6 +1045,13 @@
       const st = sheet.state || {};
       state.customVisibleCats = st.customVisibleCats || null;
       state.showVolBand = !!st.showVolBand;
+      state.aiDrawings = Array.isArray(st.aiDrawings) ? st.aiDrawings : [];
+      state.userForkDrawings = Array.isArray(st.userForkDrawings) ? st.userForkDrawings : [];
+      state.unlockedStep = Number(st.unlockedStep || 3);
+      state.spotlightIds = null;
+      state.activeSnapshotId = st.activeSnapshotId || '';
+      state.divergenceInfo = st.divergenceInfo || null;
+      state.caliperData = null;
 
       renderSheetTabs();
       syncToolbarActiveStates();
@@ -1003,6 +1061,9 @@
         state.bars = [];
         state.pins = [];
         state.messages = [];
+        state.aiDrawings = [];
+        state.userForkDrawings = [];
+        state.divergenceInfo = null;
         state.symbolMeta = { symbol: '', ticker: '', name_zh: '新标签页', name_en: '', color: '#475569' };
         syncOmniboxDisplay();
         toggleBlankLanding(true);
@@ -1063,6 +1124,11 @@
       document.getElementById('activePinSummary').textContent =
         activeList.length ? `(${activeList.join('·')})` : '(无)';
       document.getElementById('btnBandToggle').classList.toggle('on', state.showVolBand);
+      const clearBtn = document.getElementById('btnClearDrawings');
+      if (clearBtn) {
+        const hasDrawings = (state.aiDrawings && state.aiDrawings.length > 0) || (state.userForkDrawings && state.userForkDrawings.length > 0);
+        clearBtn.style.display = hasDrawings ? 'inline-flex' : 'none';
+      }
     }
 
     function renderSheetTabs() {
@@ -1169,6 +1235,13 @@
 
       const wasBlank = !state.symbol;
       const prevSymbol = state.symbol;
+      if (prevSymbol && prevSymbol.toUpperCase() !== clean.toUpperCase()) {
+        state.aiDrawings = [];
+        state.userForkDrawings = [];
+        state.divergenceInfo = null;
+        state.spotlightIds = null;
+        state.caliperData = null;
+      }
       state.symbol = clean;
       const ok = await loadBars(false);
       if (!ok) {
@@ -1220,6 +1293,11 @@
               showVolBand: state.showVolBand,
               viewStart: state.viewStart,
               viewEnd: state.viewEnd,
+              aiDrawings: state.aiDrawings,
+              userForkDrawings: state.userForkDrawings,
+              unlockedStep: state.unlockedStep,
+              activeSnapshotId: state.activeSnapshotId,
+              divergenceInfo: state.divergenceInfo,
             },
           };
 
@@ -1423,6 +1501,7 @@
       const W = rect.width, H = rect.height;
       ctx.clearRect(0, 0, W, H);
       state.pinHitBoxes = [];
+      state.anchorHitBoxes = [];
 
       const bars = state.bars;
       const futDates = (state.futureHorizon && state.futureHorizon.future_dates) || [];
@@ -1448,7 +1527,7 @@
       const yOf = p => padT + (1 - (p - minP) / (maxP - minP)) * priceH;
       const yVolOf = v => volTop + volH - Math.min(1, v / maxV) * volH;
       const barW = Math.max(2.2, Math.min(17, (plotW / slotSpan) * 0.67));
-      state._plot = { padL, plotW, vStart, vEnd, slotSpan, maxSlots };
+      state._plot = { padL, plotW, padT, priceH, minP, maxP, vStart, vEnd, slotSpan, maxSlots };
 
       // 价格网格
       ctx.strokeStyle = 'rgba(36, 50, 75, 0.5)';
@@ -1683,6 +1762,12 @@
         state.pinHitBoxes.push({ x: bx - 3, y: by - 3, w: bw + 6, h: bh + 6, pin, barIdx: idx });
       });
 
+      // 4b) Stage 03：非破坏性 5 把标准几何画笔图层 + 聚光灯淡化 + 可拖拽趋势线锚点 + 破位分歧日标记
+      renderStage03Drawings(ctx, {
+        W, H, padL, padR, padT, padB, priceH, volTop, plotW,
+        bars, barIndexByTime, vStart, vEnd, xOfAbs, yOf, barW,
+      });
+
       // X 轴刻度
       const step = Math.max(1, Math.floor(slotSpan / 7));
       ctx.font = '11px ui-monospace, Consolas, monospace';
@@ -1734,6 +1819,242 @@
       updateFloatingTooltip(W, H, padR, padB);
     }
 
+    function renderStage03Drawings(ctx, geom) {
+      const { W, padL, padR, padT, priceH, volTop, plotW, bars, barIndexByTime, vStart, vEnd, xOfAbs, yOf, barW } = geom;
+      const unlocked = Number(state.unlockedStep || 3);
+      const activeAi = (state.aiDrawings || []).filter(d => Number(d.step_index || 1) <= unlocked);
+      const activeUser = (state.userForkDrawings || []).filter(d => Number(d.step_index || 1) <= unlocked);
+      if (!activeAi.length && !activeUser.length && !state.anchorDragState) return;
+
+      const hasSpotlight = Array.isArray(state.spotlightIds) && state.spotlightIds.length > 0;
+      const isLit = id => !hasSpotlight || state.spotlightIds.includes(id);
+      const clampY = y => Math.max(padT + 2, Math.min(volTop - 6, y));
+      const idxOfDate = dStr => {
+        if (barIndexByTime[dStr] !== undefined) return barIndexByTime[dStr];
+        const found = bars.findIndex(b => b.time >= dStr);
+        return found >= 0 ? found : bars.length - 1;
+      };
+
+      // 1) 顶部 Context 定调横幅 (set_context_banner)
+      const banner = activeAi.find(d => d.type === 'context_banner');
+      if (banner) {
+        ctx.save();
+        ctx.globalAlpha = isLit(banner.id) ? 0.96 : 0.25;
+        ctx.font = 'bold 11px -apple-system, "PingFang SC", sans-serif';
+        const txt = banner.text || '';
+        const tw = Math.min(plotW * 0.68, ctx.measureText(txt).width + 20);
+        const bx = Math.max(padL + 168, padL + (plotW - tw) / 2);
+        const by = 8;
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
+        ctx.strokeStyle = isLit(banner.id) && hasSpotlight ? '#22d3ee' : 'rgba(99, 102, 241, 0.55)';
+        ctx.lineWidth = isLit(banner.id) && hasSpotlight ? 1.8 : 1;
+        ctx.beginPath(); ctx.roundRect(bx, by, tw, 21, 5); ctx.fill(); ctx.stroke();
+        ctx.fillStyle = '#c7d2fe';
+        ctx.fillText(txt.length > 48 ? txt.slice(0, 48) + '…' : txt, bx + 10, by + 14.5);
+        ctx.restore();
+      }
+
+      // 裁剪价格主绘图区，保证箱体/趋势线/MM尺绝不越界污染副图成交量
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(padL, padT - 4, plotW, priceH + 8);
+      ctx.clip();
+
+      // 2) 震荡箱体与缺口带 (draw_zone)
+      activeAi.filter(d => d.type === 'zone').forEach(z => {
+        const i1 = idxOfDate(z.start_time), i2 = idxOfDate(z.end_time);
+        if (i2 < vStart || i1 >= vEnd) return;
+        const x1 = xOfAbs(Math.max(vStart, i1)) - barW * 0.4;
+        const x2 = xOfAbs(Math.min(vEnd - 1, i2)) + barW * 0.4;
+        const yTop = yOf(z.high_price), yBot = yOf(z.low_price);
+        const lit = isLit(z.id);
+
+        ctx.save();
+        ctx.globalAlpha = lit ? 1.0 : 0.16;
+        ctx.fillStyle = z.fill_color || 'rgba(168, 85, 247, 0.13)';
+        ctx.fillRect(x1, yTop, Math.max(8, x2 - x1), Math.max(4, yBot - yTop));
+        ctx.strokeStyle = (lit && hasSpotlight) ? '#22d3ee' : (z.border_color || 'rgba(192, 132, 252, 0.7)');
+        ctx.lineWidth = (lit && hasSpotlight) ? 2.0 : 1.15;
+        ctx.setLineDash([4, 3]);
+        ctx.strokeRect(x1, yTop, Math.max(8, x2 - x1), Math.max(4, yBot - yTop));
+        ctx.setLineDash([]);
+        ctx.fillStyle = '#e9d5ff';
+        ctx.font = 'bold 10.5px sans-serif';
+        ctx.fillText(z.label || '', x1 + 6, clampY(yTop + 13));
+        ctx.restore();
+      });
+
+      // 3) 等距目标测算尺 (draw_measured_move: 0% / 50% / 100% MM)
+      activeAi.filter(d => d.type === 'measured_move').forEach(mm => {
+        const iStart = idxOfDate((mm.anchor_start && mm.anchor_start.time) || bars[0].time);
+        const x1 = xOfAbs(Math.max(vStart, iStart));
+        const x2 = W - padR - 4;
+        if (x2 <= x1 + 10) return;
+        const det = mm.levels_detail || {};
+        const lit = isLit(mm.id);
+        const rows = [
+          { key: '0%', price: det['0%'], col: 'rgba(148, 163, 184, 0.78)' },
+          { key: '50%', price: det['50%'], col: 'rgba(251, 191, 36, 0.85)' },
+          { key: '100%', price: det['100%'], col: 'rgba(52, 211, 153, 0.92)' },
+        ];
+        ctx.save();
+        ctx.globalAlpha = lit ? 0.95 : 0.15;
+        rows.forEach(r => {
+          if (r.price === undefined) return;
+          const py = yOf(r.price);
+          if (py < padT - 2 || py > padT + priceH + 2) return;
+          ctx.strokeStyle = (lit && hasSpotlight) ? '#22d3ee' : r.col;
+          ctx.lineWidth = (lit && hasSpotlight) ? 1.8 : 1.15;
+          ctx.setLineDash([5, 4]);
+          ctx.beginPath(); ctx.moveTo(x1, py); ctx.lineTo(x2, py); ctx.stroke();
+          ctx.setLineDash([]);
+          const tag = `${mm.label || 'MM'} ${r.key} $${Number(r.price).toFixed(2)}`;
+          ctx.font = 'bold 10px ui-monospace, Consolas, monospace';
+          const tw = ctx.measureText(tag).width + 8;
+          ctx.fillStyle = 'rgba(9, 15, 28, 0.88)';
+          ctx.fillRect(x2 - tw - 2, py - 14, tw, 13);
+          ctx.fillStyle = r.col;
+          ctx.fillText(tag, x2 - tw + 2, py - 4);
+        });
+        ctx.restore();
+      });
+
+      // 4) 趋势线渲染助手（同时支持 AI 蓝实线、已保存灰虚线与拖拽实时预览）
+      const drawOneTrendline = (tl, isPreview = false) => {
+        const i1 = idxOfDate(tl.p1.time), i2 = idxOfDate(tl.p2.time);
+        if (i1 === i2) return;
+        const p1Val = Number(tl.p1.price), p2Val = Number(tl.p2.price);
+        const slope = (p2Val - p1Val) / (i2 - i1);
+        const endIdx = tl.extend_right ? Math.min(bars.length - 1, Math.max(i2, vEnd - 1)) : i2;
+        const lit = isPreview || tl.is_user_fork || isLit(tl.id);
+
+        const x1 = xOfAbs(i1), y1 = yOf(p1Val);
+        const xEnd = xOfAbs(endIdx), yEnd = yOf(p1Val + slope * (endIdx - i1));
+
+        ctx.save();
+        ctx.globalAlpha = lit ? 1.0 : 0.16;
+        if (lit && hasSpotlight && !tl.is_user_fork) {
+          ctx.shadowColor = 'rgba(34, 211, 238, 0.75)';
+          ctx.shadowBlur = 9;
+        }
+        ctx.strokeStyle = tl.color || (tl.is_user_fork ? '#94a3b8' : '#38bdf8');
+        ctx.lineWidth = (lit && hasSpotlight) ? 2.6 : (tl.is_user_fork ? 1.9 : 2.1);
+        if (tl.style === 'dashed' || tl.is_user_fork) ctx.setLineDash([6, 4]);
+        ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(xEnd, yEnd); ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.shadowBlur = 0;
+
+        // 标注趋势线标签
+        const midIdx = Math.min(endIdx, Math.max(i1, Math.round((i1 + i2) / 2)));
+        if (midIdx >= vStart && midIdx < vEnd) {
+          const lx = xOfAbs(midIdx);
+          const ly = yOf(p1Val + slope * (midIdx - i1)) + (tl.is_user_fork ? 15 : -8);
+          ctx.font = 'bold 10.5px sans-serif';
+          ctx.fillStyle = tl.is_user_fork ? '#cbd5e1' : '#7dd3fc';
+          ctx.fillText(tl.label || '', lx + 4, clampY(ly));
+        }
+
+        // 渲染可拖拽圆点锚点手柄（AI 原线的 p1/p2 支持鼠标直接抓取分叉灰虚线！）
+        const handleRadius = (lit && hasSpotlight) ? 6.5 : 5.0;
+        [
+          { pt: tl.p1, idx: i1, ep: 'p1' },
+          { pt: tl.p2, idx: i2, ep: 'p2' },
+        ].forEach(h => {
+          if (h.idx < vStart || h.idx >= vEnd) return;
+          const hx = xOfAbs(h.idx), hy = yOf(Number(h.pt.price));
+          ctx.fillStyle = '#090f1c';
+          ctx.strokeStyle = tl.is_user_fork ? '#cbd5e1' : '#38bdf8';
+          ctx.lineWidth = 2;
+          ctx.beginPath(); ctx.arc(hx, hy, handleRadius, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+          if (!isPreview && !tl.is_user_fork) {
+            state.anchorHitBoxes.push({
+              x: hx,
+              y: hy,
+              barIdx: h.idx,
+              price: Number(h.pt.price),
+              endpoint: h.ep,
+              aiLine: tl,
+            });
+          }
+        });
+        ctx.restore();
+      };
+
+      activeAi.filter(d => d.type === 'trendline').forEach(tl => drawOneTrendline(tl, false));
+      activeUser.filter(d => d.type === 'trendline').forEach(tl => drawOneTrendline(tl, false));
+      if (state.anchorDragState) {
+        const drag = state.anchorDragState;
+        const baseLine = drag.aiLine;
+        const previewLine = {
+          id: 'preview_fork',
+          p1: drag.endpoint === 'p1' ? { time: drag.curTime, price: drag.curPrice } : baseLine.p1,
+          p2: drag.endpoint === 'p2' ? { time: drag.curTime, price: drag.curPrice } : baseLine.p2,
+          extend_right: true,
+          style: 'dashed',
+          color: '#cbd5e1',
+          label: `拖动松手生成灰虚线 (${drag.curTime.slice(5)} $${drag.curPrice.toFixed(2)})`,
+          is_user_fork: true,
+        };
+        drawOneTrendline(previewLine, true);
+      }
+
+      // 5) 关键突破柱箭头批注 (draw_arrow_mark)
+      activeAi.filter(d => d.type === 'arrow_mark').forEach(mk => {
+        const idx = idxOfDate(mk.bar_time);
+        if (idx < vStart || idx >= vEnd) return;
+        const lit = isLit(mk.id);
+        const cx = xOfAbs(idx);
+        const isUp = mk.direction === 'up';
+        const anchorY = isUp ? yOf(bars[idx].low) + 14 : yOf(bars[idx].high) - 14;
+        const col = mk.color || (isUp ? '#10b981' : '#f43f5e');
+
+        ctx.save();
+        ctx.globalAlpha = lit ? 1.0 : 0.16;
+        ctx.fillStyle = col;
+        ctx.font = 'bold 10.5px sans-serif';
+        const txt = mk.text || 'BO';
+        const tw = ctx.measureText(txt).width + 10;
+        const bx = Math.max(padL + 2, Math.min(W - padR - tw - 2, cx - tw / 2));
+        const by = clampY(isUp ? anchorY + 2 : anchorY - 18);
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.92)';
+        ctx.strokeStyle = col;
+        ctx.lineWidth = (lit && hasSpotlight) ? 2 : 1.3;
+        ctx.beginPath(); ctx.roundRect(bx, by, tw, 17, 4); ctx.fill(); ctx.stroke();
+        ctx.fillStyle = col;
+        ctx.fillText(txt, bx + 5, by + 12);
+        ctx.restore();
+      });
+
+      // 6) 若已计算出 AI 蓝线 vs 用户灰虚线『破位分歧日』，在对应 K 线高亮琥珀色标记
+      if (state.divergenceInfo && state.divergenceInfo.has_divergence) {
+        const dIdx = barIndexByTime[state.divergenceInfo.bar_time];
+        if (dIdx !== undefined && dIdx >= vStart && dIdx < vEnd) {
+          const dx = xOfAbs(dIdx);
+          const dy = yOf(bars[dIdx].close);
+          ctx.save();
+          ctx.strokeStyle = 'rgba(251, 191, 36, 0.88)';
+          ctx.lineWidth = 1.6;
+          ctx.setLineDash([3, 3]);
+          ctx.beginPath(); ctx.moveTo(dx, padT); ctx.lineTo(dx, padT + priceH); ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.fillStyle = '#fbbf24';
+          ctx.beginPath(); ctx.arc(dx, dy, 5, 0, Math.PI * 2); ctx.fill();
+          const badge = `⚡ 分歧日 ${state.divergenceInfo.bar_time.slice(5)}`;
+          ctx.font = 'bold 10.5px sans-serif';
+          const btw = ctx.measureText(badge).width + 10;
+          const bbx = Math.max(padL + 4, Math.min(W - padR - btw - 4, dx - btw / 2));
+          ctx.fillStyle = 'rgba(120, 53, 15, 0.92)';
+          ctx.strokeStyle = '#fbbf24';
+          ctx.beginPath(); ctx.roundRect(bbx, padT + 4, btw, 17, 4); ctx.fill(); ctx.stroke();
+          ctx.fillStyle = '#fef3c7';
+          ctx.fillText(badge, bbx + 5, padT + 16);
+          ctx.restore();
+        }
+      }
+
+      ctx.restore();
+    }
+
     function formatVolZh(v) {
       if (v >= 1e8) return (v / 1e8).toFixed(2) + '亿';
       if (v >= 1e4) return (v / 1e4).toFixed(1) + '万';
@@ -1747,11 +2068,17 @@
         return;
       }
       const { x: mx, y: my } = state.hoverPos;
+      const anchorHit = state.anchorHitBoxes.find(a => Math.hypot(mx - a.x, my - a.y) <= 10);
       const hit = state.pinHitBoxes.find(b => mx >= b.x && mx <= b.x + b.w && my >= b.y && my <= b.y + b.h);
-      canvas.style.cursor = hit ? 'pointer' : 'crosshair';
+      canvas.style.cursor = anchorHit ? 'grab' : (hit ? 'pointer' : 'crosshair');
 
       let html = '';
-      if (hit && hit.pin) {
+      if (anchorHit) {
+        html = `
+          <div style="font-weight:700;color:#7dd3fc;margin-bottom:3px;">🎯 趋势线锚点 (${escapeHtml(anchorHit.aiLine.label || '支撑线')})</div>
+          <div style="font-size:11px;color:#e2e8f0;">当前针尖：<code>${escapeHtml(state.bars[anchorHit.barIdx].time)}</code> · <b>$${anchorHit.price.toFixed(2)}</b></div>
+          <div style="font-size:10.5px;color:#fbbf24;margin-top:4px;">🖱️ 按住左键拖到隔壁下影线，0 Token 另存灰虚线并算破位分歧日！</div>`;
+      } else if (hit && hit.pin) {
         const p = hit.pin;
         if (p.is_future) {
           const confZh = p.confidence === 'CONFIRMED' ? '已官宣定档' : '预期时间窗';
@@ -1839,7 +2166,48 @@
       const box = document.getElementById('drawerContent');
       document.getElementById('tabPinFacts').classList.toggle('active', state.drawerMode === 'pin');
       document.getElementById('tabBarAudit').classList.toggle('active', state.drawerMode === 'bar');
+      document.getElementById('tabCaliperAudit').classList.toggle('active', state.drawerMode === 'caliper');
       document.getElementById('tabDevDiag').classList.toggle('active', state.drawerMode === 'dev');
+
+      if (state.drawerMode === 'caliper') {
+        if (!state.caliperData) {
+          box.innerHTML = '<span style="color:var(--muted);">⏳ 正在调用 Python 拐点几何卡尺 (/api/canvas/caliper)...</span>';
+          fetch(`/api/canvas/caliper?symbol=${encodeURIComponent(state.symbol)}&tf=${encodeURIComponent(state.tf)}`)
+            .then(async r => {
+              if (!r.ok) {
+                const err = await r.json().catch(() => ({ detail: '接口尚未就绪' }));
+                state.caliperData = { _error: err.detail || '请先完成 Step 3.1' };
+              } else {
+                const d = await r.json();
+                state.caliperData = d.caliper || {};
+                state.lastApiEcho = `GET /api/canvas/caliper?symbol=${state.symbol}&tf=${state.tf} ──▶ structure_detector.py`;
+              }
+              if (state.drawerOpen && state.drawerMode === 'caliper') renderDrawer();
+            })
+            .catch(e => {
+              state.caliperData = { _error: String(e) };
+              if (state.drawerOpen && state.drawerMode === 'caliper') renderDrawer();
+            });
+          return;
+        }
+        if (state.caliperData._error) {
+          box.innerHTML = `<div style="color:#fde68a;padding:6px 2px;">🛠️ ${escapeHtml(state.caliperData._error)}</div>`;
+          return;
+        }
+        const c = state.caliperData;
+        const highsTxt = (c.swing_highs || []).map(h => `${h.id}(${h.time.slice(5)} $${h.price})`).join(' · ') || '无';
+        const lowsTxt = (c.swing_lows || []).map(l => `${l.id}(${l.time.slice(5)} $${l.price})`).join(' · ') || '无';
+        const gapsTxt = (c.gaps || []).map(g => `${g.id} ${g.gap_bar_time.slice(5)} ($${g.low_price}~$${g.high_price}, ${g.filled ? '已补' : '未补'})`).join('；') || '无显著影线缺口';
+        const mm = (c.measured_move && c.measured_move.levels_detail) || {};
+        const mmTxt = mm['0%'] !== undefined ? `0%: $${mm['0%']} | 50%: $${mm['50%']} | 100%: $${mm['100%']}` : '暂无';
+        box.innerHTML = `
+          <div class="fact-grid">
+            <div class="fact-box"><div class="fact-label">🏔️ 局部波峰 Swing Highs (${(c.swing_highs || []).length})</div><div class="fact-val" style="color:#6ee7b7;">${escapeHtml(highsTxt)}</div></div>
+            <div class="fact-box"><div class="fact-label">🏞️ 局部波谷 Swing Lows (${(c.swing_lows || []).length})</div><div class="fact-val" style="color:#7dd3fc;">${escapeHtml(lowsTxt)}</div></div>
+            <div class="fact-box"><div class="fact-label">📏 缺口带与等距 MM 目标尺</div><div class="fact-val">${escapeHtml(gapsTxt)}<br/><span style="color:#fde68a;">MM 尺：${escapeHtml(mmTxt)}</span></div></div>
+          </div>`;
+        return;
+      }
 
       if (state.drawerMode === 'dev') {
         const gapTxt = state.missingDays.length === 0 ? '漏采缺口 0 天 ✓' : `发现缺口: ${state.missingDays.join(',')}`;
@@ -1929,10 +2297,10 @@
         const meta = state.symbolMeta || {};
         const name = (meta.name_zh && meta.name_zh !== meta.ticker) ? meta.name_zh : (meta.ticker || state.symbol.replace('US:', ''));
         const prompts = [
+          `把${name}近三个月走势分三步边讲边画给我`,
           `${name}近期股价见底了吗？关键量价支撑位在哪？`,
           `${name}目前股价够便宜吗？市场正在交易什么核心预期？`,
           `帮我拆解${name}最近一次跳空与放量异动的真实原因`,
-          `接下来两周有哪些可能打破${name}当前走势的催化剂？`,
         ];
         const noticeHtml = switchedNotice
           ? `<div style="font-size:11px;color:rgba(110,231,183,0.75);margin-bottom:4px;">✓ 已为 ${escapeHtml(name)} 开启独立隔离对话（旧对话已存入历史对话）</div>`
@@ -1957,7 +2325,7 @@
         return;
       }
 
-      box.innerHTML = state.messages.map(m => {
+      box.innerHTML = state.messages.map((m, mIdx) => {
         if (m.role === 'user') {
           const mediaHtml = (m.media && m.media.length)
             ? `<div class="msg-media-grid">${m.media.map(att => {
@@ -1968,8 +2336,104 @@
             : '';
           return `<div class="msg-bubble msg-user">${mediaHtml}${escapeHtml(m.content)}</div>`;
         }
+        if (m.forkData) {
+          const fd = m.forkData;
+          const div = fd.divergence;
+          const divHtml = (div && div.has_divergence)
+            ? `<div style="color:#fde68a;font-size:11.5px;line-height:1.48;">⚡ <b>分歧核验结论</b>：${escapeHtml(div.verdict)}</div>
+               <div><button type="button" class="btn btn-cyan js-jump-div" data-bar="${escapeHtml(div.bar_time)}" style="height:24px;font-size:11.5px;">🎯 定位分歧 K 线 (${escapeHtml(div.bar_time)})</button></div>`
+            : (fd.step_pending_hint
+                ? `<div style="color:#fde68a;font-size:11.5px;">🛠️ ${escapeHtml(fd.step_pending_hint)}</div>`
+                : `<div style="color:#94a3b8;font-size:11.5px;">✓ 当前后续 K 线收盘尚未在两条趋势线之间产生破位分歧。</div>`);
+          return `<div class="msg-bubble msg-ai">
+            <div class="fork-feedback-card">
+              <div style="font-weight:700;color:#e2e8f0;font-size:12px;">📐 主观灰虚线已分叉存档 (0 Token 实时重算)</div>
+              <div style="font-size:11.5px;color:#cbd5e1;">${ renderSimpleMarkdown(fd.slope_note || '') }</div>
+              ${divHtml}
+            </div>
+          </div>`;
+        }
+        const steps = m.replay_steps || (m.anchor && m.anchor.replay_steps) || null;
+        if (Array.isArray(steps) && steps.length > 0) {
+          const unlocked = Number(state.unlockedStep || 3);
+          const visibleSteps = steps.filter(s => Number(s.step_index || 1) <= unlocked);
+          const hasSpot = Array.isArray(state.spotlightIds) && state.spotlightIds.length > 0;
+          const cardsHtml = visibleSteps.map(st => {
+            const ids = st.linked_ids || [];
+            const isSpot = hasSpot && ids.some(id => state.spotlightIds.includes(id));
+            return `<div class="replay-step-card${isSpot ? ' spotlight-active' : ''} js-step-spotlight" data-ids="${escapeHtml(ids.join(','))}">
+              <div class="replay-step-head">
+                <span>${escapeHtml(st.title)}</span>
+                <span style="font-size:10.5px;font-weight:500;color:${isSpot ? '#67e8f9' : '#64748b'};">${isSpot ? '🔦 聚光灯已锁定' : '点击聚光灯高亮'}</span>
+              </div>
+              <div style="font-size:12px;color:#dbeafe;">${renderSimpleMarkdown(st.text)}</div>
+            </div>`;
+          }).join('');
+          const nextStepBtn = unlocked < steps.length
+            ? `<div style="display:flex;gap:6px;">
+                 <button type="button" class="btn active js-replay-next" style="height:25px;">▶ 下一步 (${unlocked}/${steps.length})</button>
+                 <button type="button" class="btn js-replay-all" style="height:25px;">⏩ 全部画完</button>
+               </div>`
+            : `<span style="font-size:11px;color:#6ee7b7;">✓ 3 步图形已全部上屏 · 拖动左图圆点锚点可分叉灰虚线较真</span>`;
+          const clearSpotBtn = hasSpot
+            ? `<button type="button" class="btn js-clear-spot" style="height:23px;font-size:11px;">取消聚光灯</button>`
+            : '';
+          return `<div class="msg-bubble msg-ai" data-msg-idx="${mIdx}">
+            <div class="replay-steps-wrap">${cardsHtml}</div>
+            <div class="replay-step-bar">${nextStepBtn}${clearSpotBtn}</div>
+          </div>`;
+        }
         return `<div class="msg-bubble msg-ai">${renderSimpleMarkdown(m.content)}</div>`;
       }).join('');
+
+      box.querySelectorAll('.js-step-spotlight').forEach(card => {
+        card.onclick = () => {
+          const ids = (card.dataset.ids || '').split(',').map(s => s.trim()).filter(Boolean);
+          if (!ids.length) return;
+          const same = Array.isArray(state.spotlightIds) && state.spotlightIds.join(',') === ids.join(',');
+          state.spotlightIds = same ? null : ids;
+          renderChart();
+          renderChatStream();
+        };
+      });
+      box.querySelectorAll('.js-replay-next').forEach(btn => {
+        btn.onclick = e => {
+          e.stopPropagation();
+          state.unlockedStep = Math.min(3, Number(state.unlockedStep || 1) + 1);
+          state.spotlightIds = null;
+          renderChart();
+          renderChatStream();
+          schedulePersistSheet();
+        };
+      });
+      box.querySelectorAll('.js-replay-all').forEach(btn => {
+        btn.onclick = e => {
+          e.stopPropagation();
+          state.unlockedStep = 3;
+          state.spotlightIds = null;
+          renderChart();
+          renderChatStream();
+          schedulePersistSheet();
+        };
+      });
+      box.querySelectorAll('.js-clear-spot').forEach(btn => {
+        btn.onclick = e => {
+          e.stopPropagation();
+          state.spotlightIds = null;
+          renderChart();
+          renderChatStream();
+        };
+      });
+      box.querySelectorAll('.js-jump-div').forEach(btn => {
+        btn.onclick = e => {
+          e.stopPropagation();
+          const bTime = btn.dataset.bar;
+          if (bTime) {
+            jumpViewportToBarTime(bTime);
+            renderChart();
+          }
+        };
+      });
       box.scrollTop = box.scrollHeight;
     }
 
@@ -2009,7 +2473,38 @@
           const payload = JSON.parse(dataLine);
 
           if (evType === 'trace') {
-            state.lastDevTelemetry = `model=${payload.model || 'preview'} | timing_guard=${!!payload.timing_guard_triggered}`;
+            const toolsInfo = payload.tool_calls_executed ? ` | tools=${payload.tool_calls_executed.length}` : '';
+            state.lastDevTelemetry = `model=${payload.model || 'preview'} | skill=${payload.skill_mounted || 'pin'} | timing_guard=${!!payload.timing_guard_triggered}${toolsInfo}`;
+            if (payload.snapshot_id) {
+              state.activeSnapshotId = payload.snapshot_id;
+              state.aiDrawings = [];
+              state.userForkDrawings = [];
+              state.divergenceInfo = null;
+              state.spotlightIds = null;
+              state.unlockedStep = 1;
+            }
+          } else if (evType === 'canvas_action') {
+            if (payload.primitive) {
+              const idx = state.aiDrawings.findIndex(d => d.id === payload.primitive.id);
+              if (idx >= 0) state.aiDrawings[idx] = payload.primitive;
+              else state.aiDrawings.push(payload.primitive);
+              syncToolbarActiveStates();
+              renderChart();
+            }
+          } else if (evType === 'replay_plan') {
+            state.messages[aiIdx].replay_steps = payload.steps || [];
+            if (Array.isArray(payload.drawings) && payload.drawings.length) {
+              state.aiDrawings = payload.drawings;
+            }
+            if (payload.snapshot_id) state.activeSnapshotId = payload.snapshot_id;
+            // 将画布视野平滑聚焦到近 3 个月结构区间，方便直接看清箱体、支撑线与未来催化轴
+            const futLen = (state.futureHorizon && state.futureHorizon.future_dates) ? state.futureHorizon.future_dates.length : 0;
+            state.viewStart = Math.max(0, state.bars.length - 70);
+            state.viewEnd = state.bars.length + Math.min(10, futLen);
+            syncToolbarActiveStates();
+            renderChart();
+            renderChatStream();
+            schedulePersistSheet();
           } else if (evType === 'thinking') {
             if (!acc) {
               state.messages[aiIdx].content = '🧠 正在结合量价结构推演...';
@@ -2330,14 +2825,75 @@
       streamPinExplanation(pin);
     }
 
+    async function commitTrendlineFork(drag) {
+      const res = await fetch('/api/canvas/fork-trendline', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          symbol: state.symbol,
+          timeframe: state.tf,
+          sheet_id: state.activeSheetId,
+          thread_id: state.activeThreadId,
+          snapshot_id: state.activeSnapshotId,
+          ai_line: drag.aiLine,
+          new_p1: drag.endpoint === 'p1' ? { time: drag.curTime, price: drag.curPrice } : drag.aiLine.p1,
+          new_p2: drag.endpoint === 'p2' ? { time: drag.curTime, price: drag.curPrice } : drag.aiLine.p2,
+          ai_drawings: state.aiDrawings,
+        }),
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      state.userForkDrawings = [data.user_line];
+      state.divergenceInfo = data.divergence || null;
+      if (data.snapshot && data.snapshot.snapshot_id) {
+        state.activeSnapshotId = data.snapshot.snapshot_id;
+      }
+      syncToolbarActiveStates();
+      renderChart();
+      schedulePersistSheet();
+      state.messages.push({ role: 'assistant', content: '', forkData: data });
+      renderChatStream();
+    }
+
     // ================= 7. 画布拖拽平移、缩放与全局事件绑定 =================
     canvas.addEventListener('mousedown', e => {
       if (e.button !== 0 || !state._plot || !state.symbol) return;
+      const r = canvas.getBoundingClientRect();
+      const mx = e.clientX - r.left, my = e.clientY - r.top;
+      const anchorHit = state.anchorHitBoxes.find(a => Math.hypot(mx - a.x, my - a.y) <= 10);
+      if (anchorHit) {
+        state.anchorDragState = {
+          aiLine: anchorHit.aiLine,
+          endpoint: anchorHit.endpoint,
+          origIdx: anchorHit.barIdx,
+          curIdx: anchorHit.barIdx,
+          curTime: state.bars[anchorHit.barIdx].time,
+          curPrice: anchorHit.price,
+          moved: false,
+        };
+        canvas.style.cursor = 'grabbing';
+        return;
+      }
       state.dragState = { startX: e.clientX, moved: false, origStart: state.viewStart, origEnd: state.viewEnd };
     });
 
     window.addEventListener('mousemove', e => {
       if (!state._plot || !state.symbol) return;
+      if (state.anchorDragState) {
+        const r = canvas.getBoundingClientRect();
+        const mx = e.clientX - r.left, my = e.clientY - r.top;
+        const rawSlot = state._plot.vStart + Math.floor(((mx - state._plot.padL) / state._plot.plotW) * state._plot.slotSpan);
+        const bIdx = Math.max(0, Math.min(state.bars.length - 1, rawSlot));
+        const b = state.bars[bIdx];
+        const curP = state._plot.maxP - ((my - state._plot.padT) / state._plot.priceH) * (state._plot.maxP - state._plot.minP);
+        const snappedPrice = Math.abs(curP - b.low) <= Math.abs(curP - b.high) ? Number(b.low) : Number(b.high);
+        state.anchorDragState.curIdx = bIdx;
+        state.anchorDragState.curTime = b.time;
+        state.anchorDragState.curPrice = snappedPrice;
+        state.anchorDragState.moved = true;
+        renderChart();
+        return;
+      }
       if (state.dragState) {
         const dx = e.clientX - state.dragState.startX;
         if (Math.abs(dx) > 4) state.dragState.moved = true;
@@ -2370,6 +2926,18 @@
     });
 
     window.addEventListener('mouseup', () => {
+      if (state.anchorDragState) {
+        const finished = state.anchorDragState;
+        state.anchorDragState = null;
+        canvas.style.cursor = '';
+        state._suppressClick = true;
+        if (finished.moved) {
+          commitTrendlineFork(finished);
+        } else {
+          renderChart();
+        }
+        return;
+      }
       if (state.dragState) {
         const wasMoved = state.dragState.moved;
         state.dragState = null;
@@ -2495,10 +3063,20 @@
       state.viewStart = 0; state.viewEnd = state.bars.length + futLen;
       renderChart(); schedulePersistSheet();
     };
+    document.getElementById('btnClearDrawings').onclick = () => {
+      state.aiDrawings = [];
+      state.userForkDrawings = [];
+      state.divergenceInfo = null;
+      state.spotlightIds = null;
+      syncToolbarActiveStates();
+      renderChart();
+      schedulePersistSheet();
+    };
     document.getElementById('btnToggleDrawer').onclick = () => toggleDrawer();
     document.getElementById('btnCloseDrawer').onclick = () => toggleDrawer(false);
     document.getElementById('tabPinFacts').onclick = () => { state.drawerMode = 'pin'; renderDrawer(); };
     document.getElementById('tabBarAudit').onclick = () => { state.drawerMode = 'bar'; renderDrawer(); };
+    document.getElementById('tabCaliperAudit').onclick = () => { state.drawerMode = 'caliper'; state.caliperData = null; renderDrawer(); };
     document.getElementById('tabDevDiag').onclick = () => { state.drawerMode = 'dev'; renderDrawer(); };
 
     // 🕘 历史对话与 ➕ 新对话
