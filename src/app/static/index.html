@@ -3,218 +3,1455 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Visualize_Stock · Stage 01 真数据多周期与合成溯源工作台</title>
+  <title>Visualize_Stock · 多标签看盘与人机协同投研工作台</title>
   <style>
     :root {
-      --bg: #090d16;
-      --panel: #111827;
-      --panel-2: #1a2438;
-      --border: #26344d;
+      --bg: #070b12;
+      --tabbar-bg: #05080f;
+      --toolbar-bg: #0d1526;
+      --panel: #0b1220;
+      --panel-2: #141f35;
+      --border: #223049;
       --text: #e5e7eb;
       --muted: #94a3b8;
       --accent: #3b82f6;
       --up: #10b981;
       --down: #ef4444;
       --cyan: #22d3ee;
+      --amber: #f59e0b;
     }
     * { box-sizing: border-box; margin: 0; padding: 0; }
-    body {
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
       background: var(--bg);
       color: var(--text);
-      height: 100vh;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      font-size: 12.5px;
+    }
+    body { display: flex; flex-direction: column; }
+    button, select, input { font-family: inherit; font-size: 12px; color: var(--text); }
+
+    /* ================= 1. 顶部 Chrome 浏览器式多标签栏 (36px) ================= */
+    .browser-tabbar {
+      height: 36px;
+      background: var(--tabbar-bg);
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      padding: 4px 10px 0 8px;
+      gap: 8px;
+      border-bottom: 1px solid var(--border);
+      flex-shrink: 0;
+      user-select: none;
+    }
+    .chrome-tabs-wrap {
+      display: flex;
+      align-items: flex-end;
+      gap: 3px;
+      overflow-x: auto;
+      scrollbar-width: none;
+      min-width: 0;
+      flex: 1;
+    }
+    .chrome-tabs-wrap::-webkit-scrollbar { display: none; }
+    .chrome-tab {
+      height: 31px;
+      min-width: 118px;
+      max-width: 200px;
+      padding: 0 9px 0 10px;
+      border-radius: 8px 8px 0 0;
+      background: #0a101d;
+      border: 1px solid rgba(34, 48, 73, 0.7);
+      border-bottom: none;
+      color: var(--muted);
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      cursor: pointer;
+      transition: background 0.14s, color 0.14s;
+      flex-shrink: 0;
+      position: relative;
+    }
+    .chrome-tab:hover { background: #111b30; color: #e2e8f0; }
+    .chrome-tab.active {
+      background: var(--toolbar-bg);
+      color: #f8fafc;
+      font-weight: 600;
+      border-color: var(--border);
+      box-shadow: inset 0 2px 0 var(--accent);
+      z-index: 2;
+    }
+    .corp-logo {
+      width: 18px; height: 18px; border-radius: 50%;
+      object-fit: contain; background: #ffffff;
+      padding: 1.5px; flex-shrink: 0;
+      box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.16);
+    }
+    .corp-logo-lg {
+      width: 28px; height: 28px; border-radius: 50%;
+      object-fit: contain; background: #ffffff;
+      padding: 2.5px; flex-shrink: 0;
+      box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+    }
+    .blank-tab-dot {
+      width: 16px; height: 16px; border-radius: 50%;
+      border: 1.5px dashed #64748b; flex-shrink: 0;
+    }
+    .tab-title {
+      flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px;
+    }
+    .tab-close {
+      width: 16px; height: 16px; border-radius: 4px;
+      display: inline-flex; align-items: center; justify-content: center;
+      font-size: 12px; color: #64748b; flex-shrink: 0;
+    }
+    .tab-close:hover { background: rgba(239, 68, 68, 0.24); color: #fca5a5; }
+    .tab-add-btn {
+      width: 28px; height: 28px; margin-bottom: 2px; border-radius: 6px;
+      border: 1px solid transparent; background: transparent;
+      color: #94a3b8; font-size: 16px; font-weight: 600; cursor: pointer;
+      display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
+    }
+    .tab-add-btn:hover { background: #131e35; color: #f8fafc; border-color: var(--border); }
+
+    .tabbar-right {
+      display: flex; align-items: center; gap: 6px; padding-bottom: 5px; flex-shrink: 0;
+    }
+    .session-dot {
+      font-size: 11px; padding: 2px 9px; border-radius: 99px; white-space: nowrap;
+      background: rgba(16, 185, 129, 0.13); border: 1px solid rgba(52, 211, 153, 0.4); color: #6ee7b7;
+      font-variant-numeric: tabular-nums;
+    }
+    .session-dot.paused { background: rgba(148, 163, 184, 0.12); border-color: rgba(148, 163, 184, 0.35); color: #cbd5e1; }
+    .key-btn {
+      background: rgba(245, 158, 11, 0.13); border: 1px solid rgba(245, 158, 11, 0.42);
+      color: #fde68a; padding: 2px 9px; border-radius: 99px; cursor: pointer; font-size: 11px; white-space: nowrap;
+    }
+    .key-btn.connected { background: rgba(16, 185, 129, 0.14); border-color: rgba(16, 185, 129, 0.45); color: #6ee7b7; }
+
+    /* ================= 2. 第二行：Chrome 地址栏式智能股票框 + 清爽工具条 (38px) ================= */
+    .omnibox-toolbar {
+      height: 38px;
+      background: var(--toolbar-bg);
+      border-bottom: 1px solid var(--border);
+      padding: 0 10px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-shrink: 0;
+      position: relative;
+      z-index: 25;
+    }
+    .toolbar-left {
+      display: flex; align-items: center; gap: 7px; min-width: 0; flex-wrap: nowrap;
+    }
+    .omnibox-wrap {
+      position: relative;
+      width: clamp(210px, 24vw, 310px);
+      flex-shrink: 0;
+    }
+    .omnibox-box {
+      height: 28px;
+      background: #070b14;
+      border: 1px solid #2b3c5a;
+      border-radius: 99px;
+      padding: 0 10px 0 7px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      transition: border-color 0.15s, box-shadow 0.15s;
+    }
+    .omnibox-box:focus-within {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.22);
+    }
+    .omnibox-logo-slot {
+      width: 19px; height: 19px; display: inline-flex;
+      align-items: center; justify-content: center; flex-shrink: 0;
+    }
+    .omnibox-input {
+      flex: 1; min-width: 0; background: transparent; border: none; outline: none;
+      color: #f8fafc; font-size: 12px; font-weight: 600;
+    }
+    .omnibox-input::placeholder { color: #64748b; font-weight: 400; }
+
+    .suggest-menu {
+      position: absolute;
+      top: calc(100% + 5px); left: 0; right: 0;
+      background: #0f172a;
+      border: 1px solid #334155;
+      border-radius: 9px;
+      box-shadow: 0 12px 28px rgba(0, 0, 0, 0.6);
+      padding: 4px;
+      display: none;
+      flex-direction: column;
+      gap: 2px;
+      z-index: 50;
+      max-height: 260px;
+      overflow-y: auto;
+    }
+    .suggest-menu.open { display: flex; }
+    .suggest-item {
+      padding: 6px 9px; border-radius: 6px; cursor: pointer;
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    }
+    .suggest-item:hover { background: #1e293b; }
+
+    .chart-controls {
+      display: flex; align-items: center; gap: 6px; flex-wrap: nowrap;
+    }
+    .chart-controls.hidden { display: none; }
+    .btn {
+      background: var(--panel-2); border: 1px solid var(--border);
+      height: 27px; padding: 0 9px; border-radius: 6px;
+      cursor: pointer; transition: 0.14s; white-space: nowrap;
+      display: inline-flex; align-items: center; gap: 4px;
+    }
+    .btn:hover { border-color: var(--accent); color: #fff; }
+    .btn.active { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+    .btn-cyan { background: rgba(34, 211, 238, 0.11); border-color: rgba(34, 211, 238, 0.4); color: #a5f3fc; }
+    .band-toggle.on { background: rgba(34, 211, 238, 0.18); border-color: #22d3ee; color: #a5f3fc; font-weight: 600; }
+    .seg { display: inline-flex; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; height: 27px; }
+    .seg .btn { border: none; border-radius: 0; background: #080d18; height: 100%; padding: 0 8px; }
+    .seg .btn.active { background: var(--accent); }
+
+    /* 📌 事件图钉复选下拉框 */
+    .dropdown-wrap { position: relative; }
+    .pin-dropdown-menu {
+      position: absolute;
+      top: calc(100% + 5px); left: 0;
+      width: 215px;
+      background: #0f172a;
+      border: 1px solid #334155;
+      border-radius: 8px;
+      box-shadow: 0 12px 26px rgba(0, 0, 0, 0.58);
+      padding: 6px;
+      display: none;
+      flex-direction: column;
+      gap: 3px;
+      z-index: 48;
+    }
+    .pin-dropdown-menu.open { display: flex; }
+    .pin-check-row {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 5px 8px; border-radius: 5px; cursor: pointer; font-size: 12px;
+    }
+    .pin-check-row:hover { background: #1e293b; }
+    .pin-check-left { display: inline-flex; align-items: center; gap: 7px; }
+    .pin-dot { width: 8px; height: 8px; border-radius: 2px; display: inline-block; }
+
+    .autosave-toast {
+      font-size: 11px; color: #6ee7b7; opacity: 0; transition: opacity 0.25s; white-space: nowrap;
+    }
+    .autosave-toast.show { opacity: 1; }
+
+    /* ================= 3. 主工作区：左图(含空白新标签页) + 中间可拖拽隐藏竖线 + 右侧 Agent ================= */
+    .workspace {
+      flex: 1;
+      display: flex;
+      min-height: 0;
+      width: 100%;
+      position: relative;
+    }
+    .left-column {
+      flex: 1;
+      min-width: 280px;
       display: flex;
       flex-direction: column;
-      overflow: hidden;
-      font-size: 13px;
+      position: relative;
+      background: #060a12;
     }
-    header {
-      height: 46px;
-      background: #0c1220;
+    .chart-wrap {
+      flex: 1;
+      position: relative;
+      min-height: 0;
+      user-select: none;
+    }
+    .ohlc-hud {
+      position: absolute; top: 8px; left: 10px; z-index: 5; pointer-events: none;
+      background: rgba(11, 17, 30, 0.58); backdrop-filter: blur(4px);
+      border: 1px solid rgba(36, 50, 75, 0.6);
+      padding: 2px 8px; border-radius: 5px;
+      font-size: 11.5px; color: #cbd5e1;
+      display: inline-flex; align-items: center; gap: 6px;
+    }
+    .chart-tooltip {
+      position: absolute; z-index: 16; pointer-events: none; display: none;
+      min-width: 196px; max-width: 268px;
+      background: rgba(9, 15, 28, 0.94); backdrop-filter: blur(8px);
+      border: 1px solid rgba(96, 165, 250, 0.48);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
+      border-radius: 7px; padding: 7px 10px;
+      font-size: 11.5px; line-height: 1.48; color: #f1f5f9;
+    }
+    .tip-grid {
+      display: grid; grid-template-columns: 1fr 1fr; gap: 2px 10px;
+      font-family: ui-monospace, Consolas, monospace; margin-top: 4px;
+    }
+    canvas { width: 100%; height: 100%; display: block; cursor: crosshair; }
+    canvas:active { cursor: grabbing; }
+
+    /* Google 新标签页风格的空白起始页（点击顶部 ＋ 号时呈现） */
+    .new-tab-landing {
+      position: absolute; inset: 0; z-index: 14;
+      background: radial-gradient(circle at 50% 34%, #101c34 0%, #060a12 68%);
+      display: none;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      gap: 18px;
+    }
+    .new-tab-landing.open { display: flex; }
+    .landing-brand {
+      font-size: clamp(24px, 3vw, 34px);
+      font-weight: 800;
+      letter-spacing: -0.5px;
+      background: linear-gradient(92deg, #f8fafc 10%, #93c5fd 55%, #67e8f9 95%);
+      -webkit-background-clip: text;
+      color: transparent;
+    }
+    .landing-search-wrap {
+      position: relative;
+      width: min(520px, 90%);
+    }
+    .landing-search-box {
+      height: 48px;
+      border-radius: 999px;
+      background: rgba(15, 23, 42, 0.92);
+      border: 1px solid #334155;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+      padding: 0 18px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      transition: border-color 0.16s, box-shadow 0.16s;
+    }
+    .landing-search-box:focus-within {
+      border-color: #60a5fa;
+      box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.22), 0 12px 32px rgba(0, 0, 0, 0.55);
+    }
+    .landing-search-input {
+      flex: 1; background: transparent; border: none; outline: none;
+      font-size: 14px; color: #f8fafc;
+    }
+    .landing-search-input::placeholder { color: #64748b; }
+    .landing-quick-row {
+      display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; max-width: 540px;
+    }
+    .landing-pill {
+      padding: 5px 11px; border-radius: 99px; cursor: pointer;
+      background: rgba(20, 31, 53, 0.78); border: 1px solid var(--border);
+      color: #cbd5e1; font-size: 12px; display: inline-flex; align-items: center; gap: 6px;
+      transition: 0.14s;
+    }
+    .landing-pill:hover { border-color: #60a5fa; color: #fff; transform: translateY(-1px); }
+
+    /* 右下角极简加粗上箭头按钮（零多余文字，仅较真核验或开发调试时点开） */
+    .audit-arrow-fab {
+      position: absolute;
+      right: 12px;
+      bottom: 10px;
+      z-index: 15;
+      width: 32px;
+      height: 28px;
+      border-radius: 7px;
+      background: rgba(15, 23, 42, 0.85);
+      border: 1px solid rgba(59, 130, 246, 0.42);
+      color: #93c5fd;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 15px;
+      font-weight: 900;
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45);
+      transition: 0.15s;
+    }
+    .audit-arrow-fab:hover, .audit-arrow-fab.active {
+      background: #1d4ed8; border-color: #60a5fa; color: #fff;
+    }
+
+    /* 默认收起的底层数据核验抽屉 */
+    .verify-drawer {
+      height: 0;
+      overflow: hidden;
+      background: rgba(12, 19, 34, 0.98);
+      border-top: 0 solid var(--border);
+      transition: height 0.18s ease;
+      display: flex;
+      flex-direction: column;
+      flex-shrink: 0;
+    }
+    .verify-drawer.open { height: 205px; border-top-width: 1px; }
+    .drawer-header {
+      padding: 6px 12px;
+      border-bottom: 1px solid rgba(36, 50, 75, 0.7);
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      flex-shrink: 0;
+    }
+    .drawer-body { flex: 1; padding: 8px 12px; overflow-y: auto; }
+    .tab-pill {
+      padding: 2px 8px; border-radius: 4px; border: 1px solid var(--border);
+      background: #0a101d; color: var(--muted); cursor: pointer; font-size: 11.5px;
+    }
+    .tab-pill.active { background: rgba(59, 130, 246, 0.22); border-color: #60a5fa; color: #bfdbfe; font-weight: 600; }
+    table { width: 100%; border-collapse: collapse; font-family: ui-monospace, Consolas, monospace; font-size: 11.5px; }
+    th, td { padding: 3.5px 7px; text-align: left; border-bottom: 1px solid rgba(36, 50, 75, 0.55); }
+    th { color: var(--muted); }
+    .hi-tag { color: #6ee7b7; font-weight: 700; }
+    .lo-tag { color: #fca5a5; font-weight: 700; }
+    .fact-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px; }
+    .fact-box { background: #090f1c; border: 1px solid var(--border); border-radius: 6px; padding: 6px 9px; }
+    .fact-label { font-size: 11px; color: var(--muted); margin-bottom: 2px; }
+    .fact-val { font-family: ui-monospace, Consolas, monospace; font-size: 11.5px; color: #f1f5f9; }
+
+    /* ================= 4. 中间竖向分割线（支持左右拖动调宽 + 正中央一键隐藏/展开把手） ================= */
+    .pane-splitter {
+      width: 6px;
+      background: #131d31;
+      border-left: 1px solid var(--border);
+      cursor: col-resize;
+      position: relative;
+      flex-shrink: 0;
+      z-index: 22;
+      transition: background 0.14s;
+    }
+    .pane-splitter:hover, .pane-splitter.dragging {
+      background: rgba(59, 130, 246, 0.45);
+    }
+    .pane-splitter.collapsed-edge {
+      width: 0;
+      border-left: none;
+      cursor: default;
+    }
+    .mid-collapse-handle {
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      transform: translate(-50%, -50%);
+      width: 16px;
+      height: 48px;
+      border-radius: 99px;
+      background: #172542;
+      border: 1px solid #3b82f6;
+      color: #bfdbfe;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 10px;
+      font-weight: 800;
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.5);
+      user-select: none;
+      transition: background 0.15s, transform 0.15s;
+    }
+    .mid-collapse-handle:hover {
+      background: #2563eb;
+      color: #fff;
+    }
+    .pane-splitter.collapsed-edge .mid-collapse-handle {
+      left: auto;
+      right: 0;
+      transform: translateY(-50%);
+      border-radius: 8px 0 0 8px;
+      width: 18px;
+      height: 54px;
+    }
+
+    /* ================= 5. 右侧自适应宽度 Agent 对话区（含浅色引导提问词） ================= */
+    .copilot-pane {
+      width: clamp(290px, 27vw, 440px);
+      min-width: 260px;
+      max-width: 62vw;
+      background: var(--panel);
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      position: relative;
+      flex-shrink: 0;
+    }
+    .copilot-pane.collapsed {
+      width: 0 !important;
+      min-width: 0 !important;
+      overflow: hidden;
+    }
+    .copilot-head {
+      height: 38px;
+      padding: 0 10px;
       border-bottom: 1px solid var(--border);
-      padding: 0 14px;
+      background: #0d1628;
       display: flex;
       align-items: center;
       justify-content: space-between;
       flex-shrink: 0;
     }
-    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; }
-    .stage-pill {
-      font-size: 11px; padding: 2px 8px; border-radius: 99px;
-      background: rgba(59, 130, 246, 0.18); border: 1px solid rgba(96, 165, 250, 0.4); color: #93c5fd;
-    }
-    .pipeline-strip {
-      font-size: 11.5px; color: #a5f3fc; font-family: ui-monospace, Consolas, monospace;
-      background: rgba(34, 211, 238, 0.08); border: 1px solid rgba(34, 211, 238, 0.28);
-      padding: 3px 10px; border-radius: 6px;
-    }
-    .toolbar {
-      background: var(--panel);
-      border-bottom: 1px solid var(--border);
-      padding: 8px 14px;
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 10px;
-      flex-shrink: 0;
-    }
-    button, select { font-family: inherit; font-size: 12.5px; color: var(--text); }
-    .btn {
-      background: var(--panel-2); border: 1px solid var(--border);
-      padding: 5px 11px; border-radius: 6px; cursor: pointer; transition: 0.15s;
-    }
-    .btn:hover { border-color: var(--accent); }
-    .btn.active { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
-    .seg { display: inline-flex; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
-    .seg button { border: none; border-radius: 0; background: var(--bg); }
-    .status-badge {
-      font-size: 12px; padding: 4px 10px; border-radius: 6px;
-      background: rgba(16, 185, 129, 0.12); border: 1px solid rgba(16, 185, 129, 0.35); color: #6ee7b7;
-    }
 
-    .main-area {
-      flex: 1; display: grid; grid-template-rows: 1fr 205px; min-height: 0;
+    /* 🕘 历史对话滑出浮层 */
+    .history-panel {
+      position: absolute;
+      top: 38px; left: 0; right: 0; bottom: 0;
+      background: rgba(10, 16, 29, 0.98);
+      z-index: 20;
+      display: none;
+      flex-direction: column;
+      padding: 10px;
+      gap: 8px;
     }
-    .chart-wrap { position: relative; min-height: 0; background: #070b13; }
-    .ohlc-hud {
-      position: absolute; top: 10px; left: 12px; z-index: 5;
-      background: rgba(17, 24, 39, 0.88); border: 1px solid var(--border);
-      padding: 5px 10px; border-radius: 6px; font-family: ui-monospace, Consolas, monospace; font-size: 12px;
+    .history-panel.open { display: flex; }
+    .hist-item {
+      padding: 8px 10px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: #111b2e;
+      cursor: pointer;
+      display: flex; flex-direction: column; gap: 3px;
     }
-    canvas { width: 100%; height: 100%; display: block; cursor: pointer; }
+    .hist-item:hover, .hist-item.active { border-color: #3b82f6; background: #172540; }
+    .hist-rename-btn {
+      background: transparent; border: 1px solid transparent; color: #94a3b8;
+      border-radius: 4px; padding: 0 4px; cursor: pointer; font-size: 11px;
+    }
+    .hist-rename-btn:hover { border-color: #60a5fa; color: #bae6fd; background: rgba(59, 130, 246, 0.16); }
 
-    /* Bottom Constituent Daily Bars Audit Drawer */
-    .audit-drawer {
-      background: var(--panel);
-      border-top: 1px solid var(--border);
-      padding: 10px 14px;
+    .chat-stream {
+      flex: 1;
+      padding: 12px;
+      overflow-y: auto;
       display: flex;
       flex-direction: column;
-      gap: 7px;
-      overflow-y: auto;
+      gap: 9px;
     }
-    table { width: 100%; border-collapse: collapse; font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
-    th, td { padding: 4px 8px; text-align: left; border-bottom: 1px solid rgba(38, 52, 77, 0.6); }
-    th { color: var(--muted); font-weight: 600; }
-    .hi-tag { color: #6ee7b7; font-weight: 700; }
-    .lo-tag { color: #fca5a5; font-weight: 700; }
+    /* 空对话正中央的浅色问题引导区（对应手绘稿6） */
+    .empty-guide-wrap {
+      margin: auto 0;
+      padding: 12px 6px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .empty-guide-caption {
+      font-size: 11.5px;
+      color: rgba(148, 163, 184, 0.56);
+      margin-bottom: 2px;
+    }
+    .ghost-prompt-line {
+      text-align: left;
+      background: transparent;
+      border: none;
+      border-bottom: 1px dashed rgba(148, 163, 184, 0.16);
+      padding: 7px 4px;
+      color: rgba(148, 163, 184, 0.65);
+      font-size: 12.5px;
+      line-height: 1.45;
+      cursor: pointer;
+      transition: color 0.15s, padding-left 0.15s, border-color 0.15s;
+    }
+    .ghost-prompt-line:hover {
+      color: #cbd5e1;
+      padding-left: 9px;
+      border-bottom-color: rgba(96, 165, 250, 0.45);
+    }
+    .empty-guide-foot {
+      font-size: 11px;
+      color: rgba(100, 116, 139, 0.65);
+      margin-top: 4px;
+      line-height: 1.5;
+    }
+
+    .msg-bubble {
+      padding: 8px 10px;
+      border-radius: 8px;
+      line-height: 1.58;
+      font-size: 12.5px;
+      word-break: break-word;
+    }
+    .msg-user {
+      align-self: flex-end;
+      max-width: 88%;
+      background: rgba(59, 130, 246, 0.22);
+      border: 1px solid rgba(96, 165, 250, 0.42);
+      color: #eff6ff;
+    }
+    .msg-ai {
+      align-self: stretch;
+      background: #111a2e;
+      border: 1px solid var(--border);
+    }
+    .msg-ai h3 {
+      font-size: 12.5px; color: #93c5fd; margin: 8px 0 4px;
+      padding-bottom: 2px; border-bottom: 1px dashed rgba(59, 130, 246, 0.32);
+    }
+    .msg-ai h3:first-child { margin-top: 0; }
+    .msg-ai blockquote {
+      background: rgba(59, 130, 246, 0.1); border-left: 3px solid #3b82f6;
+      padding: 5px 8px; border-radius: 4px; font-size: 11.5px; color: #cbd5e1; margin-bottom: 6px;
+    }
+    .msg-media-grid { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 5px; }
+    .msg-media-grid img { max-width: 180px; max-height: 130px; border-radius: 6px; border: 1px solid rgba(147, 197, 253, 0.4); }
+    .msg-media-grid video { max-width: 210px; max-height: 140px; border-radius: 6px; border: 1px solid rgba(147, 197, 253, 0.4); }
+
+    .copilot-dock {
+      padding: 8px 10px;
+      border-top: 1px solid var(--border);
+      background: #0d1628;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+    .attach-strip { display: none; flex-wrap: wrap; gap: 6px; }
+    .attach-strip.has-items { display: flex; }
+    .attach-chip {
+      position: relative; display: inline-flex; align-items: center; gap: 5px;
+      background: #131e33; border: 1px solid #3b82f6; border-radius: 6px;
+      padding: 3px 6px; font-size: 11px; color: #dbeafe; max-width: 160px;
+    }
+    .attach-chip img { width: 24px; height: 24px; object-fit: cover; border-radius: 4px; }
+    .attach-remove { cursor: pointer; color: #fca5a5; font-weight: 700; padding: 0 3px; }
+
+    .chat-input-row { display: flex; gap: 6px; align-items: center; }
+    .chat-input-row input {
+      flex: 1; min-width: 0; background: #070b13; border: 1px solid var(--border);
+      border-radius: 7px; height: 32px; padding: 0 10px; outline: none;
+    }
+    .chat-input-row input:focus { border-color: var(--accent); }
+
+    /* 弹窗 */
+    .modal-mask {
+      position: fixed; inset: 0; background: rgba(3, 7, 18, 0.76);
+      display: none; align-items: center; justify-content: center; z-index: 70;
+    }
+    .modal-mask.open { display: flex; }
+    .modal-card {
+      width: min(430px, 92vw); background: var(--panel); border: 1px solid var(--border);
+      border-radius: 10px; padding: 16px; display: flex; flex-direction: column; gap: 10px;
+    }
+    .field { display: flex; flex-direction: column; gap: 4px; }
+    .field label { font-size: 11.5px; color: var(--muted); }
+    .field input, .field select {
+      background: #080c14; border: 1px solid var(--border); border-radius: 6px; padding: 6px 9px;
+    }
   </style>
 </head>
 <body>
-  <header>
-    <div class="brand">
-      <span>📊 Visualize_Stock</span>
-      <span class="stage-pill">Stage 01 · 真后端全链路连通版</span>
-    </div>
-    <div class="pipeline-strip" id="networkEcho">
-      链路透视：等待点击按钮发送请求...
+  <!-- 第 1 层：Chrome 浏览器式多标签栏（左：多股独立标签页 + ＋号；右：秒级美东挂钟 + 模型保险箱） -->
+  <header class="browser-tabbar">
+    <div class="chrome-tabs-wrap" id="sheetTabsBar"></div>
+    <div class="tabbar-right">
+      <span class="autosave-toast" id="autosaveToast">✓ 已自动实时保存</span>
+      <span class="session-dot" id="liveSessionPill">交易中 🟢 美东时间 --:--:--</span>
+      <button id="btnOpenVault" class="key-btn">🔑 连接中心</button>
     </div>
   </header>
 
-  <div class="toolbar">
-    <div class="seg" id="symGroup">
-      <button class="btn active" data-sym="US:NVDA">US:NVDA 英伟达</button>
-      <button class="btn" data-sym="US:AAPL">US:AAPL 苹果 (验证零成本复用)</button>
-    </div>
+  <!-- 第 2 层：Chrome 地址栏式股票输入框 + 紧凑图表工具条 -->
+  <div class="omnibox-toolbar">
+    <div class="toolbar-left">
+      <div class="omnibox-wrap" id="omniboxWrap">
+        <div class="omnibox-box">
+          <span class="omnibox-logo-slot" id="omniboxBadge"></span>
+          <input
+            id="symbolOmnibox"
+            class="omnibox-input"
+            type="text"
+            autocomplete="off"
+            placeholder="输入代码或简称 (NVDA / 英伟达 / GTLB)..."
+          />
+        </div>
+        <div class="suggest-menu" id="omniboxMenu"></div>
+      </div>
 
-    <div class="seg" id="tfGroup">
-      <button class="btn active" data-tf="1D">日线 (1D)</button>
-      <button class="btn" data-tf="1W">周线 (1W)</button>
-      <button class="btn" data-tf="1M">月线 (1M)</button>
-      <button class="btn" data-tf="1Q">季线 (1Q)</button>
-    </div>
+      <div class="chart-controls" id="chartControls">
+        <div class="seg" id="tfGroup">
+          <button class="btn active" data-tf="1D">1D</button>
+          <button class="btn" data-tf="1W">1W</button>
+          <button class="btn" data-tf="1M">1M</button>
+          <button class="btn" data-tf="1Q">1Q</button>
+        </div>
 
-    <button id="btnSync" class="btn">🔄 重新导入日线 (测防重不翻倍 & 缺口体检)</button>
-    <span class="status-badge" id="healthBadge">库内日线: 加载中...</span>
+        <!-- 合并后的事件图钉多选下拉框 -->
+        <div class="dropdown-wrap" id="pinDropdownWrap">
+          <button class="btn" id="btnPinDropdown" type="button">
+            📌 图钉 <span id="activePinSummary" style="color:#93c5fd;">(E·S)</span> ▾
+          </button>
+          <div class="pin-dropdown-menu" id="pinDropdownMenu">
+            <label class="pin-check-row" data-cat="E">
+              <span class="pin-check-left">
+                <input type="checkbox" data-cat="E" checked />
+                <span class="pin-dot" style="background:#38bdf8;"></span>
+                <span>[E] 财报披露</span>
+              </span>
+              <span id="cntE" style="color:var(--muted);font-family:monospace;">0</span>
+            </label>
+            <label class="pin-check-row" data-cat="S">
+              <span class="pin-check-left">
+                <input type="checkbox" data-cat="S" checked />
+                <span class="pin-dot" style="background:#a855f7;"></span>
+                <span>[S] 拆股除权</span>
+              </span>
+              <span id="cntS" style="color:var(--muted);font-family:monospace;">0</span>
+            </label>
+            <label class="pin-check-row" data-cat="D">
+              <span class="pin-check-left">
+                <input type="checkbox" data-cat="D" />
+                <span class="pin-dot" style="background:#4ade80;"></span>
+                <span>[D] 现金派息</span>
+              </span>
+              <span id="cntD" style="color:var(--muted);font-family:monospace;">0</span>
+            </label>
+            <label class="pin-check-row" data-cat="!">
+              <span class="pin-check-left">
+                <input type="checkbox" data-cat="!" />
+                <span class="pin-dot" style="background:#f59e0b;"></span>
+                <span>[!] 跳空/放量异动</span>
+              </span>
+              <span id="cntBang" style="color:var(--muted);font-family:monospace;">0</span>
+            </label>
+          </div>
+        </div>
+
+        <button id="btnBandToggle" class="btn band-toggle" title="叠加前20周期 P10~P90 成交量参考带">📊 量能带</button>
+        <button id="btnHorizonView" class="btn btn-cyan" title="聚焦『过去K线 ⇄ 当下 ⇄ 未来催化时间轴』">🔭 过去⇄未来</button>
+        <button id="btnFullHistory" class="btn" title="缩放查看完整区间">🌐 全景</button>
+      </div>
+    </div>
   </div>
 
-  <div class="main-area">
-    <div class="chart-wrap">
-      <div class="ohlc-hud" id="ohlcHud">提示：移动鼠标查看 K 线，<b>直接点击任意一根周 K / 月 K</b> 可在下方核对它是由哪几个交易日算出来的！</div>
-      <canvas id="kCanvas"></canvas>
+  <!-- 第 3 层：主工作区（左：K线画布/Google式空白新标签页 + 极简⬆️核验钮 | 中：可拖拽隐藏竖线 | 右：Agent 对话） -->
+  <div class="workspace" id="workspaceRoot">
+    <div class="left-column">
+      <div class="chart-wrap" id="chartWrap">
+        <div class="ohlc-hud" id="ohlcHud">NVDA · 1D · 前复权</div>
+        <div class="chart-tooltip" id="chartTooltip"></div>
+        <canvas id="kCanvas"></canvas>
+
+        <!-- 点击顶部 ＋ 号新开标签页时的 Google 式极简居中搜索页 -->
+        <div class="new-tab-landing" id="newTabLanding">
+          <div class="landing-brand">Visualize_Stock</div>
+          <div style="color:var(--muted);font-size:13px;margin-top:-8px;">
+            新标签页独立绑定专属画布与物理隔离 Agent 会话，所有分析实时自动保存
+          </div>
+          <div class="landing-search-wrap" id="landingSearchWrap">
+            <form class="landing-search-box" id="landingSearchForm">
+              <span style="font-size:16px;color:#94a3b8;">🔍</span>
+              <input
+                id="landingSearchInput"
+                class="landing-search-input"
+                type="text"
+                autocomplete="off"
+                placeholder="请输入股票代码或简称（如 NVDA / 英伟达 / Nvidia / GTLB）回车确认..."
+              />
+            </form>
+            <div class="suggest-menu" id="landingSuggestMenu"></div>
+          </div>
+          <div class="landing-quick-row" id="landingQuickRow"></div>
+        </div>
+
+        <!-- 右下角极简加粗上箭头（无任何冗余文字，仅核验/开发调试时点开） -->
+        <button class="audit-arrow-fab" id="btnToggleDrawer" title="展开/收起底层数据核验抽屉">⬆</button>
+      </div>
+
+      <!-- 默认隐藏的数据核验抽屉 -->
+      <div class="verify-drawer" id="verifyDrawer">
+        <div class="drawer-header">
+          <div style="display:flex;gap:6px;align-items:center;">
+            <button class="tab-pill active" id="tabPinFacts">📌 图钉/催化客观事实卡</button>
+            <button class="tab-pill" id="tabBarAudit">🔍 K线底层合成核对表</button>
+            <button class="tab-pill" id="tabDevDiag">📡 数据体检与API链路</button>
+            <span id="bandStatLabel" style="font-size:11px;color:#67e8f9;margin-left:6px;font-family:ui-monospace,Consolas,monospace;"></span>
+          </div>
+          <button class="btn" id="btnCloseDrawer" style="height:23px;padding:0 8px;">⬇</button>
+        </div>
+        <div class="drawer-body" id="drawerContent"></div>
+      </div>
     </div>
 
-    <div class="audit-drawer">
-      <div id="auditTitle" style="font-weight:700;color:#93c5fd;">
-        🔍 底层合成明细核对台（点击上方图表中任意一根 K 线即可展开核对！）
+    <!-- 股价走势区与 Agent 区中间竖线：支持左右拖拽调宽 + 正中央一键完全隐藏/展开按钮 -->
+    <div class="pane-splitter" id="paneSplitter" title="左右拖动调整宽度">
+      <button
+        type="button"
+        class="mid-collapse-handle"
+        id="btnMidCollapse"
+        title="点击隐藏/展开右侧 Agent 对话区（左右拖动竖线可调比例）"
+      >▶</button>
+    </div>
+
+    <!-- 右侧物理隔离 Agent 对话栏 -->
+    <aside class="copilot-pane" id="copilotPane">
+      <div class="copilot-head">
+        <div style="font-weight:700;display:flex;align-items:center;gap:6px;">
+          <span>Agent 对话</span>
+        </div>
+        <div style="display:flex;gap:5px;">
+          <button class="btn" id="btnHistoryToggle" style="height:25px;" title="查看、搜索或重命名历史对话">🕘 历史对话</button>
+          <button class="btn btn-cyan" id="btnNewThread" style="height:25px;" title="开启新对话">➕ 新对话</button>
+        </div>
       </div>
-      <div id="auditBody" style="color:var(--muted);">
-        切换至「周线 (1W)」或「月线 (1M)」后点击任意一根柱子，这里会列出组成它的每一根权威日线，直观验证开盘取首日、收盘取末日、最高/最低与成交量累加守恒。
+
+      <!-- 🕘 历史对话浮层 -->
+      <div class="history-panel" id="historyPanel">
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <b style="color:#93c5fd;">🕘 历史对话 (点击恢复 · 点 ✏️ 重命名)</b>
+          <button class="btn" id="btnCloseHistory" style="height:22px;padding:0 7px;">✕</button>
+        </div>
+        <div style="display:flex;gap:5px;">
+          <button class="tab-pill active" id="histScopeCur">当前标的</button>
+          <button class="tab-pill" id="histScopeAll">全部标的</button>
+          <input id="histSearchInput" type="text" placeholder="搜关键词..." style="flex:1;background:#070b13;border:1px solid var(--border);border-radius:4px;padding:3px 7px;" />
+        </div>
+        <div id="historyList" style="flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:6px;"></div>
+      </div>
+
+      <div class="chat-stream" id="chatStream"></div>
+
+      <div class="copilot-dock">
+        <div class="attach-strip" id="attachStrip"></div>
+        <input id="mediaInput" type="file" accept="image/*,video/mp4,video/webm,audio/*" multiple hidden />
+        <form class="chat-input-row" id="chatForm">
+          <button type="button" class="btn" id="btnAttachMedia" style="height:32px;padding:0 8px;" title="上传图片或视频 (也支持直接在输入框 Ctrl+V 粘贴截图)">📎</button>
+          <input id="chatInput" type="text" autocomplete="off" placeholder="提问当前标的，支持 Ctrl+V 贴图或 @表名 跨表对比..." />
+          <button type="submit" class="btn active" style="height:32px;">发送</button>
+        </form>
+      </div>
+    </aside>
+  </div>
+
+  <!-- 🔑 连接中心弹窗 -->
+  <div class="modal-mask" id="vaultModal">
+    <div class="modal-card">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <b style="font-size:13.5px;">🔑 大模型连接中心 (本地加密隔离)</b>
+        <button class="btn" id="btnCloseVault" style="height:24px;padding:0 8px;">✕</button>
+      </div>
+      <div style="font-size:11.5px;color:var(--muted);line-height:1.5;">
+        密钥仅保存在本地受保护的 <code>.env / SQLite</code> 中，绝不上传公开仓库。
+      </div>
+      <div class="field">
+        <label>模型路由预设</label>
+        <select id="cfgProvider"></select>
+      </div>
+      <div class="field">
+        <label>API Base URL</label>
+        <input id="cfgBaseUrl" type="text" />
+      </div>
+      <div class="field">
+        <label>模型名称 (Model)</label>
+        <input id="cfgModel" type="text" />
+      </div>
+      <div class="field">
+        <label>API Key <span id="maskedHint" style="color:#6ee7b7;"></span></label>
+        <input id="cfgApiKey" type="password" placeholder="粘贴 sk-...（留空保存则沿用现有 Key）" />
+      </div>
+      <div style="display:flex;justify-content:space-between;gap:8px;margin-top:4px;">
+        <button class="btn" id="btnClearKey" style="color:#fca5a5;">清空本地 Key</button>
+        <button class="btn active" id="btnSaveVault">💾 保存配置</button>
       </div>
     </div>
   </div>
 
   <script>
-    const state = { symbol: 'US:NVDA', tf: '1D', bars: [], selectedIdx: -1, hoverIdx: -1 };
+    const QUICK_LAUNCH_STOCKS = [
+      { ticker: 'NVDA', name_zh: '英伟达' },
+      { ticker: 'AAPL', name_zh: '苹果' },
+      { ticker: 'GTLB', name_zh: 'GitLab' },
+      { ticker: 'NOW', name_zh: 'ServiceNow' },
+      { ticker: 'DDOG', name_zh: 'Datadog' },
+      { ticker: 'SNOW', name_zh: 'Snowflake' },
+    ];
+
+    const state = {
+      sheets: [],
+      activeSheetId: '',
+      activeSheetName: 'NVDA分析',
+      activeThreadId: '',
+      messages: [],
+      symbol: 'US:NVDA',
+      symbolMeta: { symbol: 'US:NVDA', ticker: 'NVDA', name_zh: '英伟达', name_en: 'NVIDIA Corp.', color: '#76b900' },
+      tf: '1D',
+      bars: [],
+      pins: [],
+      dailyCount: 0,
+      missingDays: [],
+      lastApiEcho: '',
+      lastDevTelemetry: '',
+      volumeBand: null,
+      liveSession: null,
+      futureHorizon: { anchor_price: 0, future_dates: [], events: [] },
+      visibleCats: { E: true, S: true, D: false, '!': false },
+      customVisibleCats: null,
+      showVolBand: false,
+      viewStart: 0,
+      viewEnd: 100,
+      selectedIdx: -1,
+      hoverSlot: -1,
+      hoverPos: null,
+      selectedPin: null,
+      drawerOpen: false,
+      drawerMode: 'pin',
+      copilotCollapsed: false,
+      copilotWidth: Number(localStorage.getItem('vs_copilot_width') || 0),
+      historyScope: 'current',
+      pinHitBoxes: [],
+      dragState: null,
+      pendingAttachments: [],
+      presets: {},
+      llmConfig: null,
+      activeAbort: null,
+      saveTimer: null,
+      toastTimer: null,
+    };
+
     const canvas = document.getElementById('kCanvas');
     const ctx = canvas.getContext('2d');
 
-    async function loadBars(keepSyncBadge = false) {
-      const url = `/api/bars?symbol=${encodeURIComponent(state.symbol)}&tf=${encodeURIComponent(state.tf)}`;
-      document.getElementById('networkEcho').textContent = `📡 前端请求: GET ${url} ──▶ FastAPI ──▶ SQLite ──▶ resampler.py`;
-      const res = await fetch(url);
-      if (!res.ok) {
-        if (!keepSyncBadge) {
-          document.getElementById('healthBadge').textContent =
-            '⏳ 闯关进行中：待完成 Step 1.4 (/api/bars) 后自动点亮 K 线画布';
-        }
-        return;
-      }
-      const data = await res.json();
-      state.bars = data.bars || [];
-      state.selectedIdx = state.bars.length - 1;
-      const gapTxt = data.missing_days.length === 0 ? '漏采缺口 0 天 ✓' : `发现缺口 ${data.missing_days.join(',')}`;
-      const tailTxt = data.unfinished_tail ? ' · ⏳末根周期截至最新交易日' : '';
-      if (!keepSyncBadge) {
-        document.getElementById('healthBadge').textContent =
-          `SQLite权威日线: ${data.daily_count} 根 → 合成 ${data.timeframe}: ${data.bar_count} 根 (${gapTxt}${tailTxt})`;
-      }
-      renderChart();
-      if (state.selectedIdx >= 0) renderAuditTable(state.bars[state.selectedIdx]);
+    function escapeHtml(str) {
+      return String(str || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
     }
 
-    async function syncNow() {
-      const url = `/api/sync/${encodeURIComponent(state.symbol)}`;
-      document.getElementById('networkEcho').textContent = `📡 前端请求: POST ${url} ──▶ FastAPI ──▶ save_daily_bars()`;
-      const res = await fetch(url, { method: 'POST' });
-      if (!res.ok) {
-        document.getElementById('healthBadge').textContent =
-          '⏳ 待完成 Step 1.2：补全 bars_store.py 的 save_daily_bars() 后即可导入！';
+    function renderSimpleMarkdown(md) {
+      const lines = escapeHtml(md).split('\n');
+      const out = [];
+      for (const raw of lines) {
+        const line = raw.trimEnd();
+        if (line.startsWith('### ')) {
+          out.push(`<h3>${line.slice(4)}</h3>`);
+        } else if (line.startsWith('&gt; ')) {
+          out.push(`<blockquote>${line.slice(5)}</blockquote>`);
+        } else if (line.startsWith('- ')) {
+          out.push(`<div style="margin:2.5px 0 2.5px 6px;">• ${line.slice(2)}</div>`);
+        } else if (line === '') {
+          out.push('<div style="height:4px;"></div>');
+        } else {
+          out.push(`<div>${line}</div>`);
+        }
+      }
+      return out.join('')
+        .replace(/\*\*(.+?)\*\*/g, '<b>$1</b>')
+        .replace(/`([^`]+)`/g, '<code style="background:#1e293b;padding:1px 5px;border-radius:4px;color:#bae6fd;">$1</code>');
+    }
+
+    function flashAutoSaveToast(customText = '✓ 已自动实时保存') {
+      const el = document.getElementById('autosaveToast');
+      if (!el) return;
+      el.textContent = customText;
+      el.classList.add('show');
+      clearTimeout(state.toastTimer);
+      state.toastTimer = setTimeout(() => el.classList.remove('show'), 1600);
+    }
+
+    function companyLogoImgHtml(symbolOrTicker, cls = 'corp-logo') {
+      if (!symbolOrTicker) return '<span class="blank-tab-dot"></span>';
+      const tk = (symbolOrTicker.includes(':') ? symbolOrTicker.split(':')[1] : symbolOrTicker).trim().toUpperCase();
+      if (!tk) return '<span class="blank-tab-dot"></span>';
+      const primary = `https://assets.parqet.com/logos/symbol/${encodeURIComponent(tk)}?format=png`;
+      const backup = `https://financialmodelingprep.com/image-stock/${encodeURIComponent(tk)}.png`;
+      return `<img class="${cls}" src="${primary}" data-fb="${backup}" alt="${escapeHtml(tk)}" onerror="if(this.dataset.fb && this.src!==this.dataset.fb){this.src=this.dataset.fb;}else{this.style.visibility='hidden';}" />`;
+    }
+
+    // ================= 1. 顶部 Chrome 浏览器式多标签页与空白新标签页 =================
+    async function bootstrapWorkspace() {
+      applySavedCopilotWidth();
+      renderQuickLaunchPills();
+      await loadVaultStatus();
+      const res = await fetch('/api/workspace/sheets');
+      if (res.ok) {
+        const data = await res.json();
+        state.sheets = data.sheets || [];
+        if (state.sheets.length > 0) {
+          await activateSheetObject(state.sheets[0], data.initial_thread, false);
+          return;
+        }
+      }
+      await loadBars();
+    }
+
+    function renderQuickLaunchPills() {
+      const row = document.getElementById('landingQuickRow');
+      row.innerHTML = '';
+      QUICK_LAUNCH_STOCKS.forEach(item => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'landing-pill';
+        btn.innerHTML = `${companyLogoImgHtml(item.ticker, 'corp-logo')}<b>${item.name_zh}</b><span style="color:#94a3b8;font-size:11px;">${item.ticker}.US</span>`;
+        btn.onclick = () => navigateCurrentTabToSymbol(item.ticker);
+        row.appendChild(btn);
+      });
+    }
+
+    async function activateSheetObject(sheet, preloadedThread = null, fetchThread = true) {
+      state.activeSheetId = sheet.sheet_id;
+      state.activeSheetName = sheet.name;
+      state.activeThreadId = sheet.active_thread_id;
+      state.symbol = sheet.symbol || '';
+      state.tf = sheet.timeframe || '1D';
+      const st = sheet.state || {};
+      state.customVisibleCats = st.customVisibleCats || null;
+      state.showVolBand = !!st.showVolBand;
+
+      renderSheetTabs();
+      syncToolbarActiveStates();
+
+      if (!state.symbol) {
+        // 空白新标签页状态（仿 Chrome / Google 居中搜索页）
+        state.bars = [];
+        state.pins = [];
+        state.messages = [];
+        state.symbolMeta = { symbol: '', ticker: '', name_zh: '新标签页', name_en: '', color: '#475569' };
+        syncOmniboxDisplay();
+        toggleBlankLanding(true);
+        renderChatStream();
+        setTimeout(() => document.getElementById('landingSearchInput').focus(), 40);
         return;
       }
+
+      toggleBlankLanding(false);
+      await loadBars(false, st.viewStart, st.viewEnd);
+
+      if (preloadedThread) {
+        state.messages = preloadedThread.messages || [];
+        renderChatStream();
+      } else if (fetchThread && state.activeThreadId) {
+        const tRes = await fetch(`/api/agent/threads/${encodeURIComponent(state.activeThreadId)}`);
+        if (tRes.ok) {
+          const tData = await tRes.json();
+          state.messages = (tData.thread && tData.thread.messages) || [];
+          renderChatStream();
+        }
+      } else {
+        renderChatStream();
+      }
+    }
+
+    function toggleBlankLanding(isBlank) {
+      document.getElementById('newTabLanding').classList.toggle('open', isBlank);
+      document.getElementById('chartControls').classList.toggle('hidden', isBlank);
+      document.getElementById('ohlcHud').style.display = isBlank ? 'none' : 'inline-flex';
+      document.getElementById('btnToggleDrawer').style.display = isBlank ? 'none' : 'inline-flex';
+      if (isBlank && state.drawerOpen) toggleDrawer(false);
+    }
+
+    function syncOmniboxDisplay() {
+      const inp = document.getElementById('symbolOmnibox');
+      const badge = document.getElementById('omniboxBadge');
+      if (!state.symbol) {
+        inp.value = '';
+        badge.innerHTML = '<span style="font-size:12px;color:#94a3b8;">🔍</span>';
+        return;
+      }
+      const meta = state.symbolMeta || {};
+      const tk = meta.ticker || state.symbol.replace('US:', '');
+      const zh = meta.name_zh && meta.name_zh !== tk ? ` · ${meta.name_zh}` : '';
+      inp.value = `${tk}${zh}`;
+      badge.innerHTML = companyLogoImgHtml(tk, 'corp-logo');
+    }
+
+    function syncToolbarActiveStates() {
+      document.querySelectorAll('#tfGroup button').forEach(b => {
+        b.classList.toggle('active', b.dataset.tf === state.tf);
+      });
+      document.querySelectorAll('#pinDropdownMenu input[type="checkbox"]').forEach(chk => {
+        chk.checked = !!state.visibleCats[chk.dataset.cat];
+      });
+      const activeList = ['E', 'S', 'D', '!'].filter(c => state.visibleCats[c]);
+      document.getElementById('activePinSummary').textContent =
+        activeList.length ? `(${activeList.join('·')})` : '(无)';
+      document.getElementById('btnBandToggle').classList.toggle('on', state.showVolBand);
+    }
+
+    function renderSheetTabs() {
+      const bar = document.getElementById('sheetTabsBar');
+      bar.innerHTML = '';
+      state.sheets.forEach(sh => {
+        const tab = document.createElement('div');
+        tab.className = 'chrome-tab' + (sh.sheet_id === state.activeSheetId ? ' active' : '');
+        tab.title = '单击切换标签页；双击标签文字可自定义重命名';
+
+        const logoWrap = document.createElement('span');
+        logoWrap.style.cssText = 'display:inline-flex;align-items:center;justify-content:center;';
+        logoWrap.innerHTML = companyLogoImgHtml(sh.symbol, 'corp-logo');
+        tab.appendChild(logoWrap);
+
+        const label = document.createElement('span');
+        label.className = 'tab-title';
+        label.textContent = sh.name;
+        tab.appendChild(label);
+
+        tab.ondblclick = e => {
+          e.stopPropagation();
+          const inp = document.createElement('input');
+          inp.type = 'text';
+          inp.value = sh.name;
+          inp.style.cssText = 'width:100px;background:#070b14;border:1px solid #60a5fa;border-radius:4px;padding:1px 5px;font-size:11.5px;';
+          inp.onclick = ev => ev.stopPropagation();
+          label.replaceWith(inp);
+          inp.focus();
+          inp.select();
+          let committed = false;
+          const finish = async () => {
+            if (committed) return;
+            committed = true;
+            const newName = inp.value.trim() || sh.name;
+            sh.name = newName;
+            if (sh.sheet_id === state.activeSheetId) state.activeSheetName = newName;
+            await persistCurrentSheet(sh.sheet_id === state.activeSheetId ? undefined : sh);
+            flashAutoSaveToast('✓ 标签名已保存');
+          };
+          inp.onkeydown = ev => {
+            if (ev.key === 'Enter') finish();
+            if (ev.key === 'Escape') { committed = true; renderSheetTabs(); }
+          };
+          inp.onblur = finish;
+        };
+
+        tab.onclick = async () => {
+          if (sh.sheet_id === state.activeSheetId) return;
+          await activateSheetObject(sh, null, true);
+        };
+
+        if (state.sheets.length > 1) {
+          const closeBtn = document.createElement('span');
+          closeBtn.className = 'tab-close';
+          closeBtn.textContent = '×';
+          closeBtn.title = '关闭标签页';
+          closeBtn.onclick = async e => {
+            e.stopPropagation();
+            const res = await fetch(`/api/workspace/sheets/${encodeURIComponent(sh.sheet_id)}`, { method: 'DELETE' });
+            if (res.ok) {
+              const data = await res.json();
+              state.sheets = data.sheets || [];
+              if (sh.sheet_id === state.activeSheetId && state.sheets.length > 0) {
+                await activateSheetObject(state.sheets[0], null, true);
+              } else {
+                renderSheetTabs();
+              }
+            }
+          };
+          tab.appendChild(closeBtn);
+        }
+        bar.appendChild(tab);
+      });
+
+      const addBtn = document.createElement('button');
+      addBtn.className = 'tab-add-btn';
+      addBtn.textContent = '＋';
+      addBtn.title = '新开空白股票研究标签页（类 Chrome 新标签页）';
+      addBtn.onclick = async () => {
+        const res = await fetch('/api/workspace/sheets', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: '新标签页',
+            symbol: '',
+            timeframe: '1D',
+          }),
+        });
+        if (res.ok) {
+          const data = await res.json();
+          state.sheets = data.sheets || [];
+          await activateSheetObject(data.sheet, data.thread, false);
+        }
+      };
+      bar.appendChild(addBtn);
+    }
+
+    async function navigateCurrentTabToSymbol(rawInput) {
+      const clean = (rawInput || '').trim();
+      if (!clean) return;
+      document.getElementById('omniboxMenu').classList.remove('open');
+      document.getElementById('landingSuggestMenu').classList.remove('open');
+
+      const wasBlank = !state.symbol;
+      const prevSymbol = state.symbol;
+      state.symbol = clean;
+      const ok = await loadBars(false);
+      if (!ok) {
+        state.symbol = prevSymbol;
+        syncOmniboxDisplay();
+        if (wasBlank) toggleBlankLanding(true);
+        return;
+      }
+
+      toggleBlankLanding(false);
+      // 若当前标签页还是默认名或刚从空白页进入，自动把标签页标题同步为新股票名
+      const meta = state.symbolMeta || {};
+      const autoTabTitle = meta.name_zh && meta.name_zh !== meta.ticker
+        ? `${meta.ticker} ${meta.name_zh}`
+        : `${meta.ticker || state.symbol.replace('US:', '')} 分析`;
+      if (wasBlank || /^(NVDA|AAPL|[A-Z]{1,5})\s*(分析|英伟达|苹果|GitLab)?$/.test(state.activeSheetName) || state.activeSheetName === '新标签页') {
+        state.activeSheetName = autoTabTitle;
+      }
+      await persistCurrentSheet();
+      renderChatStream();
+      flashAutoSaveToast();
+    }
+
+    function schedulePersistSheet() {
+      if (!state.activeSheetId) return;
+      clearTimeout(state.saveTimer);
+      state.saveTimer = setTimeout(async () => {
+        await persistCurrentSheet();
+        flashAutoSaveToast();
+      }, 320);
+    }
+
+    async function persistCurrentSheet(overrideSheet = null) {
+      const payload = overrideSheet
+        ? {
+            sheet_id: overrideSheet.sheet_id,
+            name: overrideSheet.name,
+            symbol: overrideSheet.symbol,
+            timeframe: overrideSheet.timeframe,
+            state: overrideSheet.state,
+          }
+        : {
+            sheet_id: state.activeSheetId,
+            name: state.activeSheetName,
+            symbol: state.symbol,
+            timeframe: state.tf,
+            state: {
+              customVisibleCats: state.customVisibleCats,
+              showVolBand: state.showVolBand,
+              viewStart: state.viewStart,
+              viewEnd: state.viewEnd,
+            },
+          };
+
+      const res = await fetch('/api/workspace/sheets', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) return;
       const data = await res.json();
-      document.getElementById('healthBadge').textContent =
-        `✅ 本次导入 ${data.imported_batch_size} 条 → 库内仍精准保持 ${data.stored_count} 条（漏采缺口 ${data.missing_days.length} 天 · 幂等防重未翻倍！）`;
-      await loadBars(true);
+      state.sheets = data.sheets || [];
+      if (!overrideSheet && data.sheet) {
+        state.activeSheetName = data.sheet.name;
+        state.activeThreadId = data.sheet.active_thread_id;
+        if (data.sheet.context_switched && data.thread) {
+          state.messages = data.thread.messages || [];
+          renderChatStream(true);
+        }
+      }
+      renderSheetTabs();
+    }
+
+    // ================= 2. 智能股票地址栏补全 (支持 NVDA / nvda / 英伟达 / Nvidia / GTLB) =================
+    async function populateSuggestMenu(queryText, menuEl) {
+      const res = await fetch(`/api/symbols/search?q=${encodeURIComponent(queryText || '')}`);
+      if (!res.ok) return;
+      const data = await res.json();
+      const items = data.items || [];
+      if (!items.length) {
+        menuEl.classList.remove('open');
+        return;
+      }
+      menuEl.innerHTML = '';
+      items.forEach(it => {
+        const row = document.createElement('div');
+        row.className = 'suggest-item';
+        const mainTitle = it.name_zh && it.name_zh !== it.ticker ? it.name_zh : (it.name_en || it.ticker);
+        row.innerHTML = `
+          <span style="display:inline-flex;align-items:center;gap:10px;">
+            ${companyLogoImgHtml(it.ticker, 'corp-logo-lg')}
+            <span style="display:flex;flex-direction:column;gap:1px;">
+              <b style="font-size:13px;color:#f8fafc;">${escapeHtml(mainTitle)}</b>
+              <span style="font-size:11px;color:#94a3b8;font-family:ui-monospace,Consolas,monospace;">${escapeHtml(it.ticker)}.US</span>
+            </span>
+          </span>
+          <span style="font-size:11px;color:var(--muted);">${escapeHtml(it.name_en)}</span>`;
+        row.onmousedown = e => {
+          e.preventDefault();
+          navigateCurrentTabToSymbol(it.ticker);
+        };
+        menuEl.appendChild(row);
+      });
+      menuEl.classList.add('open');
+    }
+
+    // ================= 3. 行情加载、光标跟随浮窗与画布绘制 =================
+    async function loadVaultStatus() {
+      const res = await fetch('/api/llm/config');
+      if (!res.ok) return;
+      const data = await res.json();
+      state.llmConfig = data.config;
+      state.presets = data.presets || {};
+      const btn = document.getElementById('btnOpenVault');
+      if (data.config.has_key) {
+        btn.classList.add('connected');
+        btn.textContent = '🔑 模型已就绪';
+        btn.title = `当前模型: ${data.config.model} (${data.config.masked_key}) · 点击切换`;
+      } else {
+        btn.classList.remove('connected');
+        btn.textContent = '🔑 连接中心';
+        btn.title = '当前为免 Key 本地预览模式 · 点击配置模型';
+      }
+    }
+
+    function updateLiveEtClock() {
+      const pill = document.getElementById('liveSessionPill');
+      if (!pill) return;
+      const now = new Date();
+      const parts = new Intl.DateTimeFormat('en-GB', {
+        timeZone: 'America/New_York',
+        hour12: false,
+        weekday: 'short',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+      }).formatToParts(now);
+      const map = {};
+      parts.forEach(p => { map[p.type] = p.value; });
+      const hh = parseInt(map.hour || '0', 10);
+      const wk = map.weekday || '';
+      let isTrading = state.liveSession ? state.liveSession.is_trading : true;
+      if (wk === 'Sat') isTrading = false;
+      else if (wk === 'Sun') isTrading = hh >= 21;
+      else if (wk === 'Fri' && hh >= 20) isTrading = false;
+      else if (hh === 20) isTrading = false;
+
+      const hms = `${map.hour || '00'}时${map.minute || '00'}分${map.second || '00'}秒`;
+      pill.textContent = isTrading ? `交易中 🟢 美东时间 ${hms}` : `休市中 ⚪ 美东时间 ${hms}`;
+      pill.classList.toggle('paused', !isTrading);
+    }
+
+    function resetToHorizonWindow() {
+      const total = state.bars.length;
+      const futLen = (state.futureHorizon && state.futureHorizon.future_dates)
+        ? state.futureHorizon.future_dates.length
+        : 0;
+      const pastWindow = state.tf === '1D' ? Math.min(total, 58) : total;
+      state.viewStart = Math.max(0, total - pastWindow);
+      state.viewEnd = total + futLen;
+    }
+
+    async function loadBars(keepSyncNote = false, savedStart = null, savedEnd = null) {
+      if (!state.symbol) return false;
+      const url = `/api/bars?symbol=${encodeURIComponent(state.symbol)}&tf=${encodeURIComponent(state.tf)}`;
+      state.lastApiEcho = `GET ${url} ──▶ SQLite ──▶ resampler + pin_detector + future_horizon`;
+      const res = await fetch(url);
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({ detail: '未找到该股票代码或简称' }));
+        alert(err.detail || '未找到该股票行情，请检查输入');
+        return false;
+      }
+      const data = await res.json();
+      state.symbol = data.symbol;
+      state.symbolMeta = data.symbol_meta || { symbol: data.symbol, ticker: data.symbol.replace('US:', ''), name_zh: data.symbol, color: '#3b82f6' };
+      syncOmniboxDisplay();
+
+      state.bars = data.bars || [];
+      state.pins = data.pins || [];
+      const backendDefaults = { E: false, S: false, D: false, '!': false };
+      state.pins.forEach(p => {
+        if (p.default_visible) backendDefaults[p.category] = true;
+      });
+      state.visibleCats = Object.assign(backendDefaults, state.customVisibleCats || {});
+      syncToolbarActiveStates();
+
+      state.dailyCount = data.daily_count || 0;
+      state.missingDays = data.missing_days || [];
+      state.volumeBand = data.volume_band || null;
+      state.liveSession = data.live_session || null;
+      state.futureHorizon = data.future_horizon || { anchor_price: 0, future_dates: [], events: [] };
+      state.selectedIdx = state.bars.length - 1;
+      updateLiveEtClock();
+
+      if (savedStart != null && savedEnd != null && savedEnd > savedStart) {
+        state.viewStart = savedStart;
+        state.viewEnd = savedEnd;
+      } else {
+        resetToHorizonWindow();
+      }
+
+      updatePinCounts();
+      if (state.volumeBand && state.volumeBand.evaluated_count > 0) {
+        document.getElementById('bandStatLabel').textContent =
+          `P10~P90 落带覆盖率 ${state.volumeBand.coverage_pct}% (基准 ${state.volumeBand.benchmark_pct}%)`;
+      } else {
+        document.getElementById('bandStatLabel').textContent = '';
+      }
+
+      const futEvents = state.futureHorizon.events || [];
+      const defaultPins = state.pins.filter(p => state.visibleCats[p.category]);
+      state.selectedPin = defaultPins[defaultPins.length - 1] || futEvents[0] || null;
+      renderChart();
+      if (state.drawerOpen) renderDrawer();
+      return true;
+    }
+
+    function updatePinCounts() {
+      const counts = { E: 0, S: 0, D: 0, '!': 0 };
+      state.pins.forEach(p => { if (counts[p.category] !== undefined) counts[p.category]++; });
+      document.getElementById('cntE').textContent = counts.E;
+      document.getElementById('cntS').textContent = counts.S;
+      document.getElementById('cntD').textContent = counts.D;
+      document.getElementById('cntBang').textContent = counts['!'];
+    }
+
+    function jumpViewportToBarTime(barTime) {
+      const bIdx = state.bars.findIndex(b => b.time >= barTime);
+      if (bIdx >= 0) {
+        state.selectedIdx = bIdx;
+        if (bIdx < state.viewStart || bIdx >= state.viewEnd) {
+          const span = Math.max(30, state.viewEnd - state.viewStart);
+          const futLen = (state.futureHorizon && state.futureHorizon.future_dates) ? state.futureHorizon.future_dates.length : 0;
+          const maxS = state.bars.length + futLen;
+          state.viewStart = Math.max(0, Math.min(maxS - span, bIdx - Math.floor(span / 2)));
+          state.viewEnd = state.viewStart + span;
+        }
+      }
     }
 
     function renderChart() {
+      if (!state.symbol || !state.bars.length) {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        return;
+      }
       const rect = canvas.parentElement.getBoundingClientRect();
+      if (rect.width < 10 || rect.height < 10) return;
       const dpr = window.devicePixelRatio || 1;
       canvas.width = Math.floor(rect.width * dpr);
       canvas.height = Math.floor(rect.height * dpr);
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       const W = rect.width, H = rect.height;
       ctx.clearRect(0, 0, W, H);
+      state.pinHitBoxes = [];
 
       const bars = state.bars;
-      if (!bars.length) return;
-      const padL = 16, padR = 68, padT = 44, padB = 24;
-      const priceH = Math.floor((H - padT - padB) * 0.74);
+      const futDates = (state.futureHorizon && state.futureHorizon.future_dates) || [];
+      const maxSlots = bars.length + futDates.length;
+      const vStart = Math.max(0, Math.min(state.viewStart, bars.length - 6));
+      const vEnd = Math.max(vStart + 10, Math.min(state.viewEnd, maxSlots));
+      const slotSpan = vEnd - vStart;
+
+      const visibleRealBars = bars.slice(vStart, Math.min(vEnd, bars.length));
+      if (!visibleRealBars.length) return;
+
+      const padL = 14, padR = 66, padT = 46, padB = 24;
+      const priceH = Math.floor((H - padT - padB) * 0.76);
       const volTop = padT + priceH + 10, volH = H - padB - volTop;
       const plotW = W - padL - padR;
 
-      let minP = Math.min(...bars.map(b => b.low));
-      let maxP = Math.max(...bars.map(b => b.high));
-      const mg = (maxP - minP) * 0.1 || 1; minP -= mg; maxP += mg;
-      const maxV = Math.max(...bars.map(b => b.volume)) || 1;
+      let minP = Math.min(...visibleRealBars.map(b => b.low));
+      let maxP = Math.max(...visibleRealBars.map(b => b.high));
+      const mg = (maxP - minP) * 0.13 || 2; minP -= mg; maxP += mg;
+      const maxV = Math.max(...visibleRealBars.map(b => b.volume)) || 1;
 
-      const xOf = i => padL + ((i + 0.5) / bars.length) * plotW;
+      const xOfAbs = absIdx => padL + ((absIdx - vStart + 0.5) / slotSpan) * plotW;
       const yOf = p => padT + (1 - (p - minP) / (maxP - minP)) * priceH;
-      const barW = Math.max(2.5, Math.min(18, (plotW / bars.length) * 0.66));
-      state._plot = { padL, plotW, count: bars.length };
+      const yVolOf = v => volTop + volH - Math.min(1, v / maxV) * volH;
+      const barW = Math.max(2.2, Math.min(17, (plotW / slotSpan) * 0.67));
+      state._plot = { padL, plotW, vStart, vEnd, slotSpan, maxSlots };
 
-      ctx.strokeStyle = 'rgba(38, 52, 77, 0.55)';
+      // 价格网格
+      ctx.strokeStyle = 'rgba(36, 50, 75, 0.5)';
       ctx.fillStyle = '#64748b';
       ctx.font = '11px ui-monospace, Consolas, monospace';
       for (let g = 0; g <= 4; g++) {
@@ -224,12 +1461,54 @@
         ctx.fillText('$' + pv.toFixed(1), W - padR + 6, py + 4);
       }
 
-      bars.forEach((b, i) => {
-        const cx = xOf(i), up = b.close >= b.open;
+      // 量能 P10~P90 参考带
+      if (state.showVolBand && state.volumeBand && Array.isArray(state.volumeBand.points)) {
+        const pts = state.volumeBand.points;
+        const validIndices = [];
+        for (let idx = vStart; idx < Math.min(vEnd, bars.length); idx++) {
+          if (pts[idx]) validIndices.push(idx);
+        }
+        if (validIndices.length > 1) {
+          ctx.save();
+          ctx.beginPath();
+          validIndices.forEach((idx, k) => {
+            const x = xOfAbs(idx), y = yVolOf(pts[idx].p90_vol);
+            if (k === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+          });
+          for (let k = validIndices.length - 1; k >= 0; k--) {
+            const idx = validIndices[k];
+            ctx.lineTo(xOfAbs(idx), yVolOf(pts[idx].p10_vol));
+          }
+          ctx.closePath();
+          ctx.fillStyle = 'rgba(34, 211, 238, 0.16)';
+          ctx.fill();
+          ctx.strokeStyle = 'rgba(34, 211, 238, 0.72)';
+          ctx.setLineDash([3, 3]);
+          ctx.beginPath();
+          validIndices.forEach((idx, k) => {
+            const x = xOfAbs(idx), y = yVolOf(pts[idx].p50_vol);
+            if (k === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+          });
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+
+      // 1) 过去区 K 线与成交量 + 当前视口区间最高点 / 最低点实时追踪
+      const barIndexByTime = {};
+      bars.forEach((b, i) => { barIndexByTime[b.time] = i; });
+      const visEndBar = Math.min(vEnd, bars.length);
+      let hiIdx = vStart, loIdx = vStart;
+      for (let i = vStart; i < visEndBar; i++) {
+        const b = bars[i];
+        if (b.high >= bars[hiIdx].high) hiIdx = i;
+        if (b.low <= bars[loIdx].low) loIdx = i;
+
+        const cx = xOfAbs(i), up = b.close >= b.open;
         const col = up ? '#10b981' : '#ef4444';
         if (i === state.selectedIdx) {
-          ctx.fillStyle = 'rgba(59, 130, 246, 0.16)';
-          ctx.fillRect(cx - barW * 0.9, padT, barW * 1.8, H - padT - padB);
+          ctx.fillStyle = 'rgba(59, 130, 246, 0.12)';
+          ctx.fillRect(cx - barW * 0.95, padT - 6, barW * 1.9, H - padT - padB + 6);
         }
         ctx.strokeStyle = col; ctx.fillStyle = col;
         ctx.beginPath(); ctx.moveTo(cx, yOf(b.high)); ctx.lineTo(cx, yOf(b.low)); ctx.stroke();
@@ -237,90 +1516,1136 @@
         ctx.fillRect(cx - barW / 2, Math.min(yo, yc), barW, Math.max(1.5, Math.abs(yc - yo)));
 
         const vh = (b.volume / maxV) * volH;
-        ctx.fillStyle = up ? 'rgba(16,185,129,0.45)' : 'rgba(239,68,68,0.45)';
+        ctx.fillStyle = up ? 'rgba(16,185,129,0.42)' : 'rgba(239,68,68,0.42)';
         ctx.fillRect(cx - barW / 2, volTop + volH - vh, barW, vh);
+      }
+
+      // 1b) 动态绘制当前可视窗口内的『最高点』与『最低点』锚定标注（滚轮缩放/拖拽平移时实时自动跳变）
+      const drawExtremeTag = (bIdx, val, isHigh) => {
+        const ex = xOfAbs(bIdx);
+        const ey = yOf(val);
+        const goLeft = ex > padL + plotW * 0.56;
+        const tickLen = 14;
+        const tx = goLeft ? ex - tickLen : ex + tickLen;
+        const tagText = `${isHigh ? '最高' : '最低'} $${val.toFixed(2)}`;
+        const accent = isHigh ? '#34d399' : '#f87171';
+
+        ctx.save();
+        ctx.font = 'bold 10.5px ui-monospace, Consolas, monospace';
+        const tw = ctx.measureText(tagText).width + 10;
+        const th = 17;
+        const bx = goLeft ? tx - tw : tx;
+        const by = Math.max(6, Math.min(volTop - th - 4, ey - th / 2));
+
+        ctx.fillStyle = accent;
+        ctx.beginPath(); ctx.arc(ex, ey, 2.7, 0, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = accent;
+        ctx.lineWidth = 1.15;
+        ctx.beginPath(); ctx.moveTo(ex, ey); ctx.lineTo(tx, by + th / 2); ctx.stroke();
+
+        ctx.fillStyle = 'rgba(9, 15, 28, 0.9)';
+        ctx.beginPath(); ctx.roundRect(bx, by, tw, th, 4); ctx.fill(); ctx.stroke();
+        ctx.fillStyle = accent;
+        ctx.fillText(tagText, bx + 5, by + 12);
+        ctx.restore();
+      };
+      if (visEndBar > vStart) {
+        drawExtremeTag(hiIdx, bars[hiIdx].high, true);
+        drawExtremeTag(loIdx, bars[loIdx].low, false);
+      }
+
+      // 2) 当下状态分界带 + 3) 右侧未来催化延伸轨（去日期清爽胶囊，拉开与末端历史图钉间距防重叠）
+      const lastBarIdx = bars.length - 1;
+      if (lastBarIdx >= vStart && lastBarIdx < vEnd) {
+        const nowX = xOfAbs(lastBarIdx);
+        const lastClose = bars[lastBarIdx].close;
+        const railY = yOf(lastClose);
+        const bandW = Math.max(14, barW * 2.1);
+        const isTrading = state.liveSession ? state.liveSession.is_trading : true;
+
+        ctx.save();
+        ctx.fillStyle = isTrading ? 'rgba(16, 185, 129, 0.12)' : 'rgba(148, 163, 184, 0.1)';
+        ctx.fillRect(nowX - bandW / 2, padT - 8, bandW, H - padT - padB + 8);
+        ctx.strokeStyle = isTrading ? 'rgba(52, 211, 153, 0.75)' : 'rgba(148, 163, 184, 0.52)';
+        ctx.setLineDash([4, 3]);
+        ctx.beginPath(); ctx.moveTo(nowX + bandW / 2, padT - 8); ctx.lineTo(nowX + bandW / 2, H - padB); ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = isTrading ? '#6ee7b7' : '#cbd5e1';
+        ctx.font = 'bold 10.5px sans-serif';
+        ctx.fillText(isTrading ? '🟢 交易中' : '⚪ 休市中', Math.max(padL + 4, nowX - 24), padT - 11);
+
+        if (vEnd > bars.length) {
+          const railX1 = nowX + bandW / 2;
+          const railX2 = Math.min(W - padR, xOfAbs(vEnd - 1) + barW / 2);
+          ctx.fillStyle = 'rgba(14, 116, 144, 0.05)';
+          ctx.fillRect(railX1, padT, Math.max(0, railX2 - railX1), priceH);
+
+          ctx.strokeStyle = 'rgba(34, 211, 238, 0.82)';
+          ctx.lineWidth = 1.7;
+          ctx.setLineDash([7, 4, 2, 4]);
+          ctx.beginPath(); ctx.moveTo(railX1, railY); ctx.lineTo(railX2, railY); ctx.stroke();
+          ctx.setLineDash([]);
+
+          ctx.fillStyle = 'rgba(103, 232, 249, 0.78)';
+          ctx.font = '10.5px sans-serif';
+          ctx.fillText(`未来催化轴 ($${lastClose})`, railX1 + 12, railY - 6);
+
+          const futEvents = (state.futureHorizon && state.futureHorizon.events) || [];
+          const placedFutBoxes = [];
+          futEvents.forEach((fe, fOrder) => {
+            const absSlot = lastBarIdx + fe.future_slot_index;
+            if (absSlot >= vEnd) return;
+            const fx = xOfAbs(absSlot);
+            const dir = fe.lane === 'above' ? -1 : 1;
+            const isConf = fe.confidence === 'CONFIRMED';
+            const col = isConf ? '#38bdf8' : '#fbbf24';
+            const isSelected = state.selectedPin && state.selectedPin.id === fe.id;
+
+            // 去掉胶囊内左侧菱形符号，保持纯文字清爽阅读；并做自动防碰撞错层排布
+            const shortLabel = fe.title.length > 13 ? fe.title.slice(0, 13) + '…' : fe.title;
+            ctx.font = 'bold 10.5px sans-serif';
+            const tw = ctx.measureText(shortLabel).width + 12;
+            const bh = 19;
+            const bx = Math.min(W - padR - tw - 2, Math.max(railX1 + 14, fx - tw / 2));
+
+            let offsetDist = 30;
+            let by = dir < 0 ? railY - offsetDist - bh : railY + offsetDist;
+            let guard = 0;
+            while (
+              guard < 6 &&
+              placedFutBoxes.some(
+                r => bx < r.x + r.w + 5 && bx + tw + 5 > r.x && by < r.y + r.h + 4 && by + bh + 4 > r.y
+              )
+            ) {
+              offsetDist += bh + 6;
+              by = dir < 0 ? railY - offsetDist - bh : railY + offsetDist;
+              guard++;
+            }
+            by = Math.max(padT + 2, Math.min(volTop - bh - 4, by));
+            placedFutBoxes.push({ x: bx, y: by, w: tw, h: bh });
+
+            const stemEndY = dir < 0 ? by + bh : by;
+            ctx.strokeStyle = col;
+            ctx.lineWidth = isSelected ? 1.8 : 1.2;
+            ctx.setLineDash(isConf ? [] : [3, 2]);
+            ctx.beginPath(); ctx.moveTo(fx, railY); ctx.lineTo(fx, stemEndY); ctx.stroke();
+            ctx.setLineDash([]);
+
+            ctx.fillStyle = isConf ? col : '#080c14';
+            ctx.beginPath(); ctx.arc(fx, railY, 4.0, 0, Math.PI * 2); ctx.fill();
+            ctx.strokeStyle = col; ctx.stroke();
+
+            ctx.fillStyle = isSelected ? col : 'rgba(13, 21, 38, 0.94)';
+            ctx.strokeStyle = col;
+            ctx.lineWidth = isSelected ? 2 : 1.2;
+            ctx.beginPath(); ctx.roundRect(bx, by, tw, bh, 4); ctx.fill(); ctx.stroke();
+
+            ctx.fillStyle = isSelected ? '#080c14' : (isConf ? '#bae6fd' : '#fde68a');
+            ctx.fillText(shortLabel, bx + 6, by + 13);
+            state.pinHitBoxes.push({ x: bx - 2, y: by - 2, w: tw + 4, h: bh + 4, pin: fe, barIdx: lastBarIdx });
+          });
+        }
+        ctx.restore();
+      }
+
+      // 4) 历史图钉徽章渲染
+      const stackCounter = {};
+      const visiblePins = state.pins.filter(p => state.visibleCats[p.category]);
+      visiblePins.forEach(pin => {
+        const idx = barIndexByTime[pin.bar_time];
+        if (idx === undefined || idx < vStart || idx >= vEnd) return;
+        const stackIdx = stackCounter[pin.bar_time] || 0;
+        stackCounter[pin.bar_time] = stackIdx + 1;
+
+        const cx = xOfAbs(idx);
+        const baseHighY = yOf(bars[idx].high);
+        const bw = 18, bh = 16;
+        const by = Math.max(8, baseHighY - 22 - stackIdx * 19);
+        const bx = cx - bw / 2;
+        const isSelected = state.selectedPin && state.selectedPin.id === pin.id;
+
+        ctx.strokeStyle = pin.color || '#38bdf8';
+        ctx.lineWidth = isSelected ? 1.8 : 1;
+        ctx.beginPath(); ctx.moveTo(cx, by + bh); ctx.lineTo(cx, Math.max(by + bh, baseHighY - 2)); ctx.stroke();
+
+        ctx.fillStyle = isSelected ? pin.color : 'rgba(15, 23, 42, 0.92)';
+        ctx.strokeStyle = pin.color || '#38bdf8';
+        ctx.lineWidth = isSelected ? 2 : 1.3;
+        ctx.beginPath(); ctx.roundRect(bx, by, bw, bh, 4); ctx.fill(); ctx.stroke();
+
+        ctx.fillStyle = isSelected ? '#080c14' : (pin.color || '#fff');
+        ctx.font = 'bold 10.5px ui-monospace, Consolas, monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText(pin.badge, cx, by + 11.5);
+        ctx.textAlign = 'left';
+        ctx.lineWidth = 1;
+
+        state.pinHitBoxes.push({ x: bx - 3, y: by - 3, w: bw + 6, h: bh + 6, pin, barIdx: idx });
       });
 
-      const step = Math.max(1, Math.floor(bars.length / 7));
-      ctx.fillStyle = '#64748b';
-      for (let i = 0; i < bars.length; i += step) {
-        ctx.fillText(bars[i].time.slice(2, 10), xOf(i) - 20, H - 6);
+      // X 轴刻度
+      const step = Math.max(1, Math.floor(slotSpan / 7));
+      ctx.font = '11px ui-monospace, Consolas, monospace';
+      for (let s = vStart; s < vEnd; s += step) {
+        if (s < bars.length) {
+          ctx.fillStyle = '#64748b';
+          ctx.fillText(bars[s].time.slice(2, 10), xOfAbs(s) - 22, H - 6);
+        } else {
+          const fi = s - bars.length;
+          if (futDates[fi]) {
+            ctx.fillStyle = '#22d3ee';
+            ctx.fillText(futDates[fi].slice(2, 10) + '(未)', xOfAbs(s) - 24, H - 6);
+          }
+        }
       }
 
-      const focus = bars[state.hoverIdx >= 0 ? state.hoverIdx : state.selectedIdx];
-      if (focus) {
-        document.getElementById('ohlcHud').innerHTML =
-          `<b>${state.symbol} (${state.tf})</b> 定格日:<span style="color:#93c5fd">${focus.time}</span> ` +
-          `O:$${focus.open} H:$${focus.high} L:$${focus.low} C:<b>$${focus.close}</b> ` +
-          `Vol:${focus.volume.toLocaleString()} ` +
-          `<span style="color:#22d3ee">[含 ${focus.bar_count || 1} 个交易日 · 点击柱子在下方核对]</span>`;
+      const meta = state.symbolMeta || {};
+      const dispName = meta.name_zh && meta.name_zh !== meta.ticker ? `${meta.ticker} ${meta.name_zh}` : state.symbol;
+      document.getElementById('ohlcHud').innerHTML =
+        `<b>${escapeHtml(dispName)}</b> <span style="color:#94a3b8;">${state.tf} · 前复权</span>`;
+
+      // 十字准星与右侧价格轴水牌
+      if (state.hoverPos && !state.dragState) {
+        const { x: mx, y: my } = state.hoverPos;
+        const snapX = (state.hoverSlot >= vStart && state.hoverSlot < vEnd) ? xOfAbs(state.hoverSlot) : mx;
+        ctx.save();
+        ctx.strokeStyle = 'rgba(148, 163, 184, 0.4)';
+        ctx.lineWidth = 1;
+        ctx.setLineDash([4, 4]);
+        ctx.beginPath();
+        ctx.moveTo(snapX, padT - 6); ctx.lineTo(snapX, H - padB);
+        if (my >= padT && my <= padT + priceH) {
+          ctx.moveTo(padL, my); ctx.lineTo(W - padR, my);
+        }
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        if (my >= padT && my <= padT + priceH) {
+          const curP = maxP - ((my - padT) / priceH) * (maxP - minP);
+          ctx.fillStyle = '#1e3a8a';
+          ctx.beginPath(); ctx.roundRect(W - padR + 2, my - 9, 60, 18, 3); ctx.fill();
+          ctx.fillStyle = '#eff6ff';
+          ctx.font = 'bold 10.5px ui-monospace, Consolas, monospace';
+          ctx.fillText('$' + curP.toFixed(2), W - padR + 6, my + 3.5);
+        }
+        ctx.restore();
       }
+
+      updateFloatingTooltip(W, H, padR, padB);
     }
 
-    function renderAuditTable(bar) {
-      if (!bar) return;
-      const src = bar.source_bars || [];
-      document.getElementById('auditTitle').innerHTML =
-        `🔍 合成溯源核对：当前选中的 <b>${state.tf}</b> K线（定格于 <b>${bar.time}</b>）共由 <b>${bar.bar_count || src.length || 1}</b> 个真实交易日合成`;
-      if (!src.length) {
-        document.getElementById('auditBody').textContent =
-          `当前 K 线尚未附带 source_bars 明细（完成 Step 1.3 后这里将展示完整构成日线表！）。当前包含日期: ${(bar.source_days || [bar.time]).join(', ')}`;
+    function formatVolZh(v) {
+      if (v >= 1e8) return (v / 1e8).toFixed(2) + '亿';
+      if (v >= 1e4) return (v / 1e4).toFixed(1) + '万';
+      return Number(v || 0).toLocaleString();
+    }
+
+    function updateFloatingTooltip(W, H, padR, padB) {
+      const tip = document.getElementById('chartTooltip');
+      if (!tip || !state.hoverPos || state.dragState || !state.symbol) {
+        if (tip) tip.style.display = 'none';
         return;
       }
-      const rowsHtml = src.map((d, idx) => {
-        const openNote = idx === 0 ? ' 👈 周期开盘价来源' : '';
-        const closeNote = idx === src.length - 1 ? ' 👈 周期收盘&日期来源' : '';
-        const hiCls = d.high === bar.high ? 'class="hi-tag"' : '';
-        const loCls = d.low === bar.low ? 'class="lo-tag"' : '';
-        return `<tr>
-          <td>${idx + 1}</td>
-          <td><b>${d.time}</b></td>
-          <td>$${d.open}${openNote}</td>
-          <td ${hiCls}>$${d.high}${d.high === bar.high ? ' (最高)' : ''}</td>
-          <td ${loCls}>$${d.low}${d.low === bar.low ? ' (最低)' : ''}</td>
-          <td>$${d.close}${closeNote}</td>
-          <td>${d.volume.toLocaleString()}</td>
-        </tr>`;
-      }).join('');
-      document.getElementById('auditBody').innerHTML =
-        `<table><thead><tr><th>#</th><th>原始交易日</th><th>开盘 Open</th><th>最高 High</th><th>最低 Low</th><th>收盘 Close</th><th>成交量 Volume</th></tr></thead>` +
-        `<tbody>${rowsHtml}<tr style="background:rgba(59,130,246,0.12);font-weight:700;">` +
-        `<td colspan="2">👉 合成结果核对</td><td>$${bar.open}</td><td class="hi-tag">$${bar.high}</td><td class="lo-tag">$${bar.low}</td><td>$${bar.close}</td><td>${bar.volume.toLocaleString()} (总和一致 ✓)</td></tr></tbody></table>`;
+      const { x: mx, y: my } = state.hoverPos;
+      const hit = state.pinHitBoxes.find(b => mx >= b.x && mx <= b.x + b.w && my >= b.y && my <= b.y + b.h);
+      canvas.style.cursor = hit ? 'pointer' : 'crosshair';
+
+      let html = '';
+      if (hit && hit.pin) {
+        const p = hit.pin;
+        if (p.is_future) {
+          const confZh = p.confidence === 'CONFIRMED' ? '已官宣定档' : '预期时间窗';
+          const col = p.confidence === 'CONFIRMED' ? '#38bdf8' : '#fbbf24';
+          html = `
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;border-bottom:1px solid rgba(56,189,248,0.28);padding-bottom:3px;margin-bottom:4px;">
+              <b style="color:${col};">📅 ${escapeHtml(p.raw_timestamp)}</b>
+              <span style="font-size:10.5px;color:#94a3b8;">+${p.trading_days_away}交易日 · ${confZh}</span>
+            </div>
+            <div style="font-weight:600;color:#f8fafc;margin-bottom:2px;">${escapeHtml(p.title)}</div>
+            <div style="font-size:11px;color:#cbd5e1;">${escapeHtml(p.summary || '')}</div>
+            <div style="font-size:10.5px;color:#67e8f9;margin-top:4px;">🖱️ 点击发给右侧 Agent 推演</div>`;
+        } else {
+          html = `
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;border-bottom:1px solid rgba(148,163,184,0.25);padding-bottom:3px;margin-bottom:4px;">
+              <b style="color:${p.color || '#38bdf8'};">📌 [${escapeHtml(p.badge)}] ${escapeHtml(p.bar_time)}</b>
+              <span style="font-size:10.5px;color:#94a3b8;">原始日 ${escapeHtml(p.raw_timestamp)}</span>
+            </div>
+            <div style="font-weight:600;color:#f8fafc;margin-bottom:2px;">${escapeHtml(p.title)}</div>
+            <div style="font-size:11px;color:#cbd5e1;">${escapeHtml(p.summary || '')}</div>
+            <div style="font-size:10.5px;color:#67e8f9;margin-top:4px;">🖱️ 点击发给右侧 Agent 归因</div>`;
+        }
+      } else if (state.hoverSlot >= 0 && state.hoverSlot < state.bars.length) {
+        const b = state.bars[state.hoverSlot];
+        const prev = state.hoverSlot > 0 ? state.bars[state.hoverSlot - 1] : null;
+        const chgPct = prev && prev.close ? ((b.close - prev.close) / prev.close) * 100 : ((b.close - b.open) / b.open) * 100;
+        const up = chgPct >= 0;
+        const chgCol = up ? '#10b981' : '#ef4444';
+        const chgStr = `${up ? '+' : ''}${chgPct.toFixed(2)}%`;
+
+        let volExtra = '';
+        if (state.volumeBand && state.volumeBand.points && state.volumeBand.points[state.hoverSlot]) {
+          const vp = state.volumeBand.points[state.hoverSlot];
+          if (vp.p50_vol > 0) volExtra = ` · ${(b.volume / vp.p50_vol).toFixed(2)}x中位量`;
+        }
+        const dayPin = state.pins.find(p => p.bar_time === b.time && state.visibleCats[p.category]);
+        const pinHint = dayPin
+          ? `<div style="margin-top:4px;padding-top:3px;border-top:1px dashed rgba(245,158,11,0.35);color:#fde68a;font-size:10.8px;">📌 [${escapeHtml(dayPin.badge)}] ${escapeHtml(dayPin.title.slice(0, 20))}</div>`
+          : '';
+
+        html = `
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;border-bottom:1px solid rgba(51,65,85,0.7);padding-bottom:3px;">
+            <b style="color:#93c5fd;font-family:ui-monospace,Consolas,monospace;">${b.time}</b>
+            <b style="color:${chgCol};font-family:ui-monospace,Consolas,monospace;">${chgStr}</b>
+          </div>
+          <div class="tip-grid">
+            <span>开 <b style="color:#f8fafc;">$${b.open}</b></span>
+            <span>高 <b style="color:#6ee7b7;">$${b.high}</b></span>
+            <span>低 <b style="color:#fca5a5;">$${b.low}</b></span>
+            <span>收 <b style="color:${chgCol};">$${b.close}</b></span>
+          </div>
+          <div style="margin-top:3px;font-family:ui-monospace,Consolas,monospace;color:#cbd5e1;font-size:11px;">
+            量 <b>${formatVolZh(b.volume)}</b>${volExtra}
+          </div>${pinHint}`;
+      } else {
+        tip.style.display = 'none';
+        return;
+      }
+
+      tip.innerHTML = html;
+      tip.style.display = 'block';
+      const tw = tip.offsetWidth || 220;
+      const th = tip.offsetHeight || 105;
+      let left = mx + 18;
+      if (left + tw > W - padR - 4) left = Math.max(8, mx - tw - 18);
+      let top = my + 14;
+      if (top + th > H - padB - 4) top = Math.max(8, my - th - 12);
+      tip.style.left = `${left}px`;
+      tip.style.top = `${top}px`;
     }
 
-    canvas.addEventListener('mousemove', e => {
-      if (!state._plot) return;
-      const r = canvas.getBoundingClientRect();
-      const idx = Math.floor(((e.clientX - r.left - state._plot.padL) / state._plot.plotW) * state._plot.count);
-      if (idx >= 0 && idx < state.bars.length) { state.hoverIdx = idx; renderChart(); }
-    });
-    canvas.addEventListener('click', () => {
-      if (state.hoverIdx >= 0) {
-        state.selectedIdx = state.hoverIdx;
+    // ================= 4. 右下角极简 ⬆ 数据核验抽屉 =================
+    function toggleDrawer(forceState = null, mode = null) {
+      state.drawerOpen = forceState !== null ? forceState : !state.drawerOpen;
+      if (mode) state.drawerMode = mode;
+      document.getElementById('verifyDrawer').classList.toggle('open', state.drawerOpen);
+      const btn = document.getElementById('btnToggleDrawer');
+      btn.classList.toggle('active', state.drawerOpen);
+      btn.textContent = state.drawerOpen ? '⬇' : '⬆';
+      if (state.drawerOpen) renderDrawer();
+      setTimeout(renderChart, 190);
+    }
+
+    function renderDrawer() {
+      const box = document.getElementById('drawerContent');
+      document.getElementById('tabPinFacts').classList.toggle('active', state.drawerMode === 'pin');
+      document.getElementById('tabBarAudit').classList.toggle('active', state.drawerMode === 'bar');
+      document.getElementById('tabDevDiag').classList.toggle('active', state.drawerMode === 'dev');
+
+      if (state.drawerMode === 'dev') {
+        const gapTxt = state.missingDays.length === 0 ? '漏采缺口 0 天 ✓' : `发现缺口: ${state.missingDays.join(',')}`;
+        box.innerHTML = `
+          <div style="display:flex;flex-direction:column;gap:8px;">
+            <div style="display:flex;align-items:center;justify-content:space-between;">
+              <span>🗄️ 本地 SQLite 日线库：<b>${state.dailyCount}</b> 根 | 休市缺口体检：<b style="color:#6ee7b7">${gapTxt}</b></span>
+              <button class="btn" id="btnDrawerSync">🔄 重新导入日线 (验证幂等防重)</button>
+            </div>
+            <div style="background:#080d18;border:1px solid var(--border);padding:8px 10px;border-radius:6px;font-family:ui-monospace,Consolas,monospace;color:#a5f3fc;">
+              📡 最近接口链路：${escapeHtml(state.lastApiEcho)}
+              ${state.lastDevTelemetry ? `<br/><span style="color:#94a3b8;">🔧 开发者推理诊断：${escapeHtml(state.lastDevTelemetry)}</span>` : ''}
+            </div>
+          </div>`;
+        document.getElementById('btnDrawerSync').onclick = async () => {
+          const res = await fetch(`/api/sync/${encodeURIComponent(state.symbol)}`, { method: 'POST' });
+          if (res.ok) {
+            const d = await res.json();
+            state.lastApiEcho = `POST /api/sync/${state.symbol} -> 本次导入 ${d.imported_batch_size} 条，库内仍保持 ${d.stored_count} 条 ✓`;
+            await loadBars(true, state.viewStart, state.viewEnd);
+            renderDrawer();
+          }
+        };
+        return;
+      }
+
+      if (state.drawerMode === 'pin') {
+        const p = state.selectedPin;
+        if (!p) {
+          box.innerHTML = '<span style="color:var(--muted)">点击画布上的图钉或未来催化胶囊可在此核对底层客观事实。</span>';
+          return;
+        }
+        const f = p.facts || {};
+        if (p.is_future) {
+          box.innerHTML = `
+            <div class="fact-grid">
+              <div class="fact-box"><div class="fact-label">${p.badge} 未来催化 (${p.raw_timestamp})</div><div class="fact-val">${escapeHtml(p.title)}<br/><span style="color:var(--muted);font-weight:400;">${escapeHtml(p.summary)}</span></div></div>
+              <div class="fact-box"><div class="fact-label">确定性分级</div><div class="fact-val" style="color:#bae6fd;">${escapeHtml(f.confidence || p.confidence)}</div></div>
+              <div class="fact-box"><div class="fact-label">证据来源</div><div class="fact-val" style="color:#6ee7b7;">${escapeHtml(f.evidence_quote || '')}<br/><span style="color:#94a3b8">${escapeHtml(f.source_url || '')}</span></div></div>
+            </div>`;
+          return;
+        }
+        const volText = f.p10_vol_20d !== undefined
+          ? `当日 ${(f.volume || 0).toLocaleString()} (${f.vol_ratio}x)<br/>P10~P90: ${f.p10_vol_20d.toLocaleString()} ~ ${f.p90_vol_20d.toLocaleString()}`
+          : `成交量 ${(f.volume || 0).toLocaleString()} | ${f.adj_basis || '前复权'}`;
+        const tsWarn = (f.announcement_et && f.move_start_et && f.announcement_et > f.move_start_et)
+          ? `<span style="color:#fbbf24;">⚠️ 公告(${f.announcement_et}) 晚于起点(${f.move_start_et})</span>`
+          : `<span style="color:#6ee7b7;">${f.announcement_et || '盘前/常规'} vs 起点(${f.move_start_et || p.bar_time})</span>`;
+        box.innerHTML = `
+          <div class="fact-grid">
+            <div class="fact-box"><div class="fact-label">[${p.category}] ${escapeHtml(p.title)} (${p.raw_timestamp}→${p.bar_time})</div><div class="fact-val" style="font-weight:400;">${escapeHtml((f.trigger_rules || []).join('；') || p.summary)}</div></div>
+            <div class="fact-box"><div class="fact-label">量能与前20周期参考带</div><div class="fact-val">${volText}</div></div>
+            <div class="fact-box"><div class="fact-label">公告时间戳 vs 异动起点</div><div class="fact-val">${tsWarn}</div></div>
+          </div>`;
+        return;
+      }
+
+      const bar = state.bars[state.selectedIdx];
+      if (!bar) return;
+      const src = bar.source_bars || [];
+      const rowsHtml = src.map((d, idx) => `<tr>
+        <td>${idx + 1}</td><td><b>${d.time}</b></td><td>$${d.open}${idx === 0 ? ' (开)' : ''}</td>
+        <td ${d.high === bar.high ? 'class="hi-tag"' : ''}>$${d.high}</td>
+        <td ${d.low === bar.low ? 'class="lo-tag"' : ''}>$${d.low}</td>
+        <td>$${d.close}${idx === src.length - 1 ? ' (收)' : ''}</td><td>${d.volume.toLocaleString()}</td>
+      </tr>`).join('');
+      box.innerHTML =
+        `<table><thead><tr><th>#</th><th>构成交易日</th><th>Open</th><th>High</th><th>Low</th><th>Close</th><th>Volume</th></tr></thead>` +
+        `<tbody>${rowsHtml}<tr style="background:rgba(59,130,246,0.12);font-weight:700;">` +
+        `<td colspan="2">👉 合成核对 (${state.tf})</td><td>$${bar.open}</td><td class="hi-tag">$${bar.high}</td><td class="lo-tag">$${bar.low}</td><td>$${bar.close}</td><td>${bar.volume.toLocaleString()} ✓</td></tr></tbody></table>`;
+    }
+
+    // ================= 5. 右侧 Agent 浅色引导提问词、多模态附件与历史重命名 =================
+    function renderChatStream(switchedNotice = false) {
+      const box = document.getElementById('chatStream');
+      if (!state.messages.length) {
+        if (!state.symbol) {
+          box.innerHTML = `
+            <div class="empty-guide-wrap">
+              <div class="empty-guide-caption">输入左侧股票代码后，你可以这样问我：</div>
+              <div class="ghost-prompt-line" style="cursor:default;">近期股价见底了吗？关键量价支撑位在哪？</div>
+              <div class="ghost-prompt-line" style="cursor:default;">目前股价够便宜吗？市场正在交易什么预期？</div>
+              <div class="ghost-prompt-line" style="cursor:default;">最近一次跳空放量异动的真实驱动是什么？</div>
+            </div>`;
+          return;
+        }
+        const meta = state.symbolMeta || {};
+        const name = (meta.name_zh && meta.name_zh !== meta.ticker) ? meta.name_zh : (meta.ticker || state.symbol.replace('US:', ''));
+        const prompts = [
+          `${name}近期股价见底了吗？关键量价支撑位在哪？`,
+          `${name}目前股价够便宜吗？市场正在交易什么核心预期？`,
+          `帮我拆解${name}最近一次跳空与放量异动的真实原因`,
+          `接下来两周有哪些可能打破${name}当前走势的催化剂？`,
+        ];
+        const noticeHtml = switchedNotice
+          ? `<div style="font-size:11px;color:rgba(110,231,183,0.75);margin-bottom:4px;">✓ 已为 ${escapeHtml(name)} 开启独立隔离对话（旧对话已存入历史对话）</div>`
+          : '';
+        box.innerHTML = '';
+        const wrap = document.createElement('div');
+        wrap.className = 'empty-guide-wrap';
+        wrap.innerHTML = `${noticeHtml}<div class="empty-guide-caption">试着点选问题，或直接点左图 [E] / [!] 图钉解读：</div>`;
+        prompts.forEach(qText => {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'ghost-prompt-line';
+          btn.textContent = qText;
+          btn.onclick = () => sendFollowupMessage(qText);
+          wrap.appendChild(btn);
+        });
+        const foot = document.createElement('div');
+        foot.className = 'empty-guide-foot';
+        foot.textContent = '支持 📎 上传或 Ctrl+V 直接粘贴财报图表截图 / 视频，输入 @表名 可跨标签页对比';
+        wrap.appendChild(foot);
+        box.appendChild(wrap);
+        return;
+      }
+
+      box.innerHTML = state.messages.map(m => {
+        if (m.role === 'user') {
+          const mediaHtml = (m.media && m.media.length)
+            ? `<div class="msg-media-grid">${m.media.map(att => {
+                if ((att.mime_type || '').startsWith('video/')) return `<video src="${att.data_url}" controls muted></video>`;
+                if ((att.mime_type || '').startsWith('image/')) return `<img src="${att.data_url}" alt="${escapeHtml(att.name)}" />`;
+                return `<span style="font-size:11px;color:#bae6fd;">🎵 ${escapeHtml(att.name)}</span>`;
+              }).join('')}</div>`
+            : '';
+          return `<div class="msg-bubble msg-user">${mediaHtml}${escapeHtml(m.content)}</div>`;
+        }
+        return `<div class="msg-bubble msg-ai">${renderSimpleMarkdown(m.content)}</div>`;
+      }).join('');
+      box.scrollTop = box.scrollHeight;
+    }
+
+    async function consumeSseResponse(res, userEchoText, mediaItems = []) {
+      const box = document.getElementById('chatStream');
+      if (!res.ok) {
+        const errJson = await res.json().catch(() => ({ detail: res.statusText }));
+        box.innerHTML += `<div class="msg-bubble msg-ai" style="color:#fde68a;">🛠️ ${escapeHtml(errJson.detail || '请求失败')}</div>`;
+        box.scrollTop = box.scrollHeight;
+        return;
+      }
+
+      state.messages.push({ role: 'user', content: userEchoText, media: mediaItems });
+      state.messages.push({ role: 'assistant', content: '⏳ 思考中...' });
+      renderChatStream();
+      const aiIdx = state.messages.length - 1;
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder('utf-8');
+      let buffer = '';
+      let acc = '';
+
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const frames = buffer.split('\n\n');
+        buffer = frames.pop() || '';
+
+        for (const frame of frames) {
+          let evType = 'message', dataLine = '';
+          for (const line of frame.split('\n')) {
+            if (line.startsWith('event:')) evType = line.slice(6).trim();
+            if (line.startsWith('data:')) dataLine = line.slice(5).trim();
+          }
+          if (!dataLine) continue;
+          const payload = JSON.parse(dataLine);
+
+          if (evType === 'trace') {
+            state.lastDevTelemetry = `model=${payload.model || 'preview'} | timing_guard=${!!payload.timing_guard_triggered}`;
+          } else if (evType === 'thinking') {
+            if (!acc) {
+              state.messages[aiIdx].content = '🧠 正在结合量价结构推演...';
+              renderChatStream();
+            }
+          } else if (evType === 'token') {
+            acc += payload.text || '';
+            state.messages[aiIdx].content = acc;
+            renderChatStream();
+          } else if (evType === 'usage') {
+            state.lastDevTelemetry += ` | cache_hit=${payload.cache_hit_pct}% (${payload.cached_tokens}/${payload.prompt_tokens})`;
+          } else if (evType === 'error') {
+            acc += `\n\n❌ ${payload.message}`;
+            state.messages[aiIdx].content = acc;
+            renderChatStream();
+          }
+        }
+      }
+    }
+
+    async function streamPinExplanation(pin) {
+      if (!pin) return;
+      if (state.copilotCollapsed) toggleCopilot(false);
+      if (state.activeAbort) state.activeAbort.abort();
+      const ctrl = new AbortController();
+      state.activeAbort = ctrl;
+
+      const userTitle = `请解读 [${pin.badge || pin.category}] ${pin.raw_timestamp} · ${pin.title}`;
+      try {
+        const res = await fetch('/api/agent/pin-stream', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            pin,
+            sheet_id: state.activeSheetId,
+            thread_id: state.activeThreadId,
+          }),
+          signal: ctrl.signal,
+        });
+        await consumeSseResponse(res, userTitle);
+      } catch (err) {
+        if (err.name !== 'AbortError') console.error(err);
+      }
+    }
+
+    function renderAttachmentStrip() {
+      const strip = document.getElementById('attachStrip');
+      const items = state.pendingAttachments || [];
+      strip.classList.toggle('has-items', items.length > 0);
+      strip.innerHTML = '';
+      items.forEach((att, idx) => {
+        const chip = document.createElement('div');
+        chip.className = 'attach-chip';
+        const isImg = (att.mime_type || '').startsWith('image/');
+        const iconHtml = isImg
+          ? `<img src="${att.data_url}" alt="preview" />`
+          : `<span>${(att.mime_type || '').startsWith('video/') ? '🎬' : '🎵'}</span>`;
+        chip.innerHTML = `${iconHtml}<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(att.name)}</span>`;
+        const del = document.createElement('span');
+        del.className = 'attach-remove';
+        del.textContent = '×';
+        del.onclick = () => {
+          state.pendingAttachments.splice(idx, 1);
+          renderAttachmentStrip();
+        };
+        chip.appendChild(del);
+        strip.appendChild(chip);
+      });
+    }
+
+    function addFilesAsAttachments(fileList) {
+      Array.from(fileList || []).slice(0, 3).forEach(file => {
+        if (file.size > 12 * 1024 * 1024) {
+          alert(`文件 ${file.name} 超过 12MB，请截取关键片段后再上传。`);
+          return;
+        }
+        const reader = new FileReader();
+        reader.onload = ev => {
+          if (state.pendingAttachments.length >= 3) state.pendingAttachments.shift();
+          state.pendingAttachments.push({
+            name: file.name || 'clipboard.png',
+            mime_type: file.type || 'image/png',
+            data_url: String(ev.target.result || ''),
+          });
+          renderAttachmentStrip();
+        };
+        reader.readAsDataURL(file);
+      });
+    }
+
+    async function sendFollowupMessage(text) {
+      if (!state.symbol) {
+        alert('请先在左侧选择或输入一只股票代码（如 NVDA / GTLB）后再发起分析！');
+        return;
+      }
+      const clean = text.trim();
+      const mediaToSend = [...(state.pendingAttachments || [])];
+      if (!clean && !mediaToSend.length) return;
+      state.pendingAttachments = [];
+      renderAttachmentStrip();
+
+      if (state.copilotCollapsed) toggleCopilot(false);
+      if (state.activeAbort) state.activeAbort.abort();
+      const ctrl = new AbortController();
+      state.activeAbort = ctrl;
+
+      try {
+        const res = await fetch('/api/agent/chat-stream', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            sheet_id: state.activeSheetId,
+            sheet_name: state.activeSheetName,
+            thread_id: state.activeThreadId,
+            symbol: state.symbol,
+            timeframe: state.tf,
+            message: clean,
+            attachments: mediaToSend,
+            selected_pin: state.selectedPin,
+          }),
+          signal: ctrl.signal,
+        });
+        await consumeSseResponse(res, clean || '请解读上传附件', mediaToSend);
+      } catch (err) {
+        if (err.name !== 'AbortError') console.error(err);
+      }
+    }
+
+    async function refreshHistoryList() {
+      const q = document.getElementById('histSearchInput').value.trim();
+      const symParam = (state.historyScope === 'current' && state.symbol) ? state.symbol : '';
+      const res = await fetch(`/api/agent/threads?symbol=${encodeURIComponent(symParam)}&q=${encodeURIComponent(q)}`);
+      if (!res.ok) return;
+      const data = await res.json();
+      const listEl = document.getElementById('historyList');
+      const items = data.threads || [];
+      if (!items.length) {
+        listEl.innerHTML = '<div style="color:var(--muted);font-size:12px;">暂无匹配的对话记录。</div>';
+        return;
+      }
+      listEl.innerHTML = '';
+      items.forEach(item => {
+        const card = document.createElement('div');
+        card.className = 'hist-item' + (item.thread_id === state.activeThreadId ? ' active' : '');
+        const anchorDate = (item.anchor && item.anchor.bar_time) ? ` · 📍${item.anchor.bar_time}` : '';
+
+        const topRow = document.createElement('div');
+        topRow.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:6px;';
+        const titleEl = document.createElement('b');
+        titleEl.style.cssText = 'color:#e2e8f0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
+        titleEl.textContent = item.title;
+        titleEl.title = '双击或点右侧 ✏️ 可重命名';
+
+        const rightBox = document.createElement('div');
+        rightBox.style.cssText = 'display:inline-flex;align-items:center;gap:4px;flex-shrink:0;';
+        const renameBtn = document.createElement('button');
+        renameBtn.type = 'button';
+        renameBtn.className = 'hist-rename-btn';
+        renameBtn.textContent = '✏️ 重命名';
+
+        const symSpan = document.createElement('span');
+        symSpan.style.cssText = 'font-size:11px;color:#38bdf8;';
+        symSpan.textContent = item.symbol ? `${item.symbol.replace('US:', '')} (${item.timeframe})` : '空白';
+
+        const startInlineRename = ev => {
+          ev.stopPropagation();
+          const inp = document.createElement('input');
+          inp.type = 'text';
+          inp.value = item.title;
+          inp.style.cssText = 'flex:1;background:#080c14;border:1px solid #60a5fa;border-radius:4px;padding:2px 6px;font-size:12px;color:#f8fafc;';
+          inp.onclick = e2 => e2.stopPropagation();
+          titleEl.replaceWith(inp);
+          inp.focus();
+          inp.select();
+          let saved = false;
+          const commitRename = async () => {
+            if (saved) return;
+            saved = true;
+            const nextTitle = inp.value.trim();
+            if (nextTitle && nextTitle !== item.title) {
+              await fetch(`/api/agent/threads/${encodeURIComponent(item.thread_id)}`, {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ title: nextTitle }),
+              });
+            }
+            await refreshHistoryList();
+          };
+          inp.onkeydown = ke => {
+            if (ke.key === 'Enter') commitRename();
+            if (ke.key === 'Escape') { saved = true; refreshHistoryList(); }
+          };
+          inp.onblur = commitRename;
+        };
+        renameBtn.onclick = startInlineRename;
+        titleEl.ondblclick = startInlineRename;
+
+        rightBox.appendChild(renameBtn);
+        rightBox.appendChild(symSpan);
+        topRow.appendChild(titleEl);
+        topRow.appendChild(rightBox);
+
+        const metaRow = document.createElement('div');
+        metaRow.style.cssText = 'font-size:11px;color:var(--muted);';
+        metaRow.textContent = `${item.message_count} 条消息${anchorDate} · ${item.updated_at.slice(5, 16)}`;
+
+        card.appendChild(topRow);
+        card.appendChild(metaRow);
+
+        card.onclick = async () => {
+          const dRes = await fetch(`/api/agent/threads/${encodeURIComponent(item.thread_id)}?activate_sheet_id=${encodeURIComponent(state.activeSheetId)}`);
+          if (!dRes.ok) return;
+          const dJson = await dRes.json();
+          const thr = dJson.thread;
+          state.activeThreadId = thr.thread_id;
+          state.symbol = thr.symbol || state.symbol;
+          state.tf = thr.timeframe || state.tf;
+          state.messages = thr.messages || [];
+          toggleBlankLanding(!state.symbol);
+          syncToolbarActiveStates();
+          if (state.symbol) {
+            await loadBars(false);
+            if (thr.anchor && thr.anchor.bar_time) {
+              jumpViewportToBarTime(thr.anchor.bar_time);
+              renderChart();
+            }
+          }
+          renderChatStream();
+          document.getElementById('historyPanel').classList.remove('open');
+        };
+        listEl.appendChild(card);
+      });
+    }
+
+    // ================= 6. 中间竖线：点击正中把手一键隐藏/展开 + 左右拖动自适应调宽 =================
+    function applySavedCopilotWidth() {
+      const pane = document.getElementById('copilotPane');
+      if (state.copilotWidth >= 260) {
+        const clamped = Math.min(Math.floor(window.innerWidth * 0.6), Math.max(260, state.copilotWidth));
+        pane.style.width = `${clamped}px`;
+      }
+    }
+
+    function toggleCopilot(forceCollapsed = null) {
+      state.copilotCollapsed = forceCollapsed !== null ? forceCollapsed : !state.copilotCollapsed;
+      const pane = document.getElementById('copilotPane');
+      const splitter = document.getElementById('paneSplitter');
+      const handle = document.getElementById('btnMidCollapse');
+      pane.classList.toggle('collapsed', state.copilotCollapsed);
+      splitter.classList.toggle('collapsed-edge', state.copilotCollapsed);
+      handle.textContent = state.copilotCollapsed ? '◀' : '▶';
+      handle.title = state.copilotCollapsed
+        ? '点击展开右侧 Agent 对话栏'
+        : '点击完全隐藏右侧 Agent（左右拖动竖线可自由调节宽度）';
+      requestAnimationFrame(renderChart);
+    }
+
+    (function bindSplitterResizeAndToggle() {
+      const splitter = document.getElementById('paneSplitter');
+      const handle = document.getElementById('btnMidCollapse');
+      const pane = document.getElementById('copilotPane');
+      let resizing = false;
+      let movedDuringDrag = false;
+      let startX = 0;
+      let startWidth = 360;
+
+      splitter.addEventListener('mousedown', e => {
+        if (state.copilotCollapsed) return;
+        resizing = true;
+        movedDuringDrag = false;
+        startX = e.clientX;
+        startWidth = pane.getBoundingClientRect().width;
+        splitter.classList.add('dragging');
+        document.body.style.cursor = 'col-resize';
+        e.preventDefault();
+      });
+
+      window.addEventListener('mousemove', e => {
+        if (!resizing) return;
+        const dx = startX - e.clientX;
+        if (Math.abs(dx) > 4) movedDuringDrag = true;
+        const maxW = Math.floor(window.innerWidth * 0.62);
+        const nextW = Math.max(260, Math.min(maxW, Math.round(startWidth + dx)));
+        state.copilotWidth = nextW;
+        pane.style.width = `${nextW}px`;
         renderChart();
-        renderAuditTable(state.bars[state.selectedIdx]);
+      });
+
+      window.addEventListener('mouseup', () => {
+        if (!resizing) return;
+        resizing = false;
+        splitter.classList.remove('dragging');
+        document.body.style.cursor = '';
+        if (movedDuringDrag && state.copilotWidth >= 260) {
+          localStorage.setItem('vs_copilot_width', String(state.copilotWidth));
+        }
+      });
+
+      handle.addEventListener('click', e => {
+        e.stopPropagation();
+        if (movedDuringDrag) {
+          movedDuringDrag = false;
+          return;
+        }
+        toggleCopilot();
+      });
+    })();
+
+    function selectPinAndExplain(pin, barIdx) {
+      state.selectedPin = pin;
+      if (barIdx !== undefined) state.selectedIdx = barIdx;
+      else if (!pin.is_future) {
+        const found = state.bars.findIndex(b => b.time === pin.bar_time);
+        if (found >= 0) state.selectedIdx = found;
+      }
+      if (state.drawerOpen) { state.drawerMode = 'pin'; renderDrawer(); }
+      renderChart();
+      streamPinExplanation(pin);
+    }
+
+    // ================= 7. 画布拖拽平移、缩放与全局事件绑定 =================
+    canvas.addEventListener('mousedown', e => {
+      if (e.button !== 0 || !state._plot || !state.symbol) return;
+      state.dragState = { startX: e.clientX, moved: false, origStart: state.viewStart, origEnd: state.viewEnd };
+    });
+
+    window.addEventListener('mousemove', e => {
+      if (!state._plot || !state.symbol) return;
+      if (state.dragState) {
+        const dx = e.clientX - state.dragState.startX;
+        if (Math.abs(dx) > 4) state.dragState.moved = true;
+        const shift = Math.round((-dx / state._plot.plotW) * state._plot.slotSpan);
+        const span = state.dragState.origEnd - state.dragState.origStart;
+        const ns = Math.max(0, Math.min(state._plot.maxSlots - span, state.dragState.origStart + shift));
+        state.viewStart = ns;
+        state.viewEnd = ns + span;
+        renderChart();
+        return;
+      }
+      const r = canvas.getBoundingClientRect();
+      const mx = e.clientX - r.left, my = e.clientY - r.top;
+      if (mx < 0 || mx > r.width || my < 0 || my > r.height) {
+        if (state.hoverPos) {
+          state.hoverPos = null;
+          renderChart();
+        }
+        return;
+      }
+      state.hoverPos = { x: mx, y: my };
+      state.hoverSlot = state._plot.vStart + Math.floor(((mx - state._plot.padL) / state._plot.plotW) * state._plot.slotSpan);
+      renderChart();
+    });
+
+    canvas.addEventListener('mouseleave', () => {
+      state.hoverPos = null;
+      state.hoverSlot = -1;
+      renderChart();
+    });
+
+    window.addEventListener('mouseup', () => {
+      if (state.dragState) {
+        const wasMoved = state.dragState.moved;
+        state.dragState = null;
+        state._suppressClick = wasMoved;
+        if (wasMoved) schedulePersistSheet();
       }
     });
 
-    document.querySelectorAll('#symGroup button').forEach(b => {
-      b.onclick = () => {
-        document.querySelectorAll('#symGroup button').forEach(x => x.classList.remove('active'));
-        b.classList.add('active');
-        state.symbol = b.dataset.sym;
-        loadBars();
+    canvas.addEventListener('wheel', e => {
+      if (!state._plot || !state.symbol) return;
+      e.preventDefault();
+      const r = canvas.getBoundingClientRect();
+      const ratio = Math.max(0, Math.min(1, (e.clientX - r.left - state._plot.padL) / state._plot.plotW));
+      const curSpan = state.viewEnd - state.viewStart;
+      const factor = e.deltaY > 0 ? 1.18 : 0.84;
+      const newSpan = Math.max(20, Math.min(state._plot.maxSlots, Math.round(curSpan * factor)));
+      const anchor = state.viewStart + ratio * curSpan;
+      let ns = Math.max(0, Math.round(anchor - ratio * newSpan));
+      let ne = Math.min(state._plot.maxSlots, ns + newSpan);
+      ns = Math.max(0, ne - newSpan);
+      state.viewStart = ns;
+      state.viewEnd = ne;
+      renderChart();
+      schedulePersistSheet();
+    }, { passive: false });
+
+    canvas.addEventListener('click', e => {
+      if (state._suppressClick || !state.symbol) { state._suppressClick = false; return; }
+      const r = canvas.getBoundingClientRect();
+      const mx = e.clientX - r.left, my = e.clientY - r.top;
+      const hit = state.pinHitBoxes.find(b => mx >= b.x && mx <= b.x + b.w && my >= b.y && my <= b.y + b.h);
+      if (hit) {
+        selectPinAndExplain(hit.pin, hit.barIdx);
+        return;
+      }
+      if (state.hoverSlot >= 0 && state.hoverSlot < state.bars.length) {
+        state.selectedIdx = state.hoverSlot;
+        renderChart();
+        if (state.drawerOpen) { state.drawerMode = 'bar'; renderDrawer(); }
+      }
+    });
+
+    // 顶部 Omnibox 输入框与空白页居中搜索框事件绑定
+    const omniboxInp = document.getElementById('symbolOmnibox');
+    const omniboxMenu = document.getElementById('omniboxMenu');
+    omniboxInp.addEventListener('focus', () => {
+      omniboxInp.select();
+      populateSuggestMenu('', omniboxMenu);
+    });
+    omniboxInp.addEventListener('input', () => populateSuggestMenu(omniboxInp.value, omniboxMenu));
+    omniboxInp.addEventListener('keydown', e => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        const raw = omniboxInp.value.split('·')[0].trim();
+        navigateCurrentTabToSymbol(raw || omniboxInp.value);
+        omniboxInp.blur();
+      } else if (e.key === 'Escape') {
+        omniboxMenu.classList.remove('open');
+        syncOmniboxDisplay();
+        omniboxInp.blur();
+      }
+    });
+    omniboxInp.addEventListener('blur', () => {
+      setTimeout(() => {
+        omniboxMenu.classList.remove('open');
+        syncOmniboxDisplay();
+      }, 160);
+    });
+
+    const landingInp = document.getElementById('landingSearchInput');
+    const landingMenu = document.getElementById('landingSuggestMenu');
+    landingInp.addEventListener('focus', () => populateSuggestMenu(landingInp.value, landingMenu));
+    landingInp.addEventListener('input', () => populateSuggestMenu(landingInp.value, landingMenu));
+    landingInp.addEventListener('blur', () => setTimeout(() => landingMenu.classList.remove('open'), 160));
+    document.getElementById('landingSearchForm').addEventListener('submit', e => {
+      e.preventDefault();
+      if (landingInp.value.trim()) {
+        const val = landingInp.value.trim();
+        landingInp.value = '';
+        navigateCurrentTabToSymbol(val);
+      }
+    });
+
+    // 📌 事件图钉多选下拉框控制
+    document.getElementById('btnPinDropdown').onclick = e => {
+      e.stopPropagation();
+      document.getElementById('pinDropdownMenu').classList.toggle('open');
+    };
+    document.getElementById('pinDropdownMenu').onclick = e => e.stopPropagation();
+    document.querySelectorAll('#pinDropdownMenu input[type="checkbox"]').forEach(chk => {
+      chk.onchange = () => {
+        const cat = chk.dataset.cat;
+        state.visibleCats[cat] = chk.checked;
+        if (!state.customVisibleCats) state.customVisibleCats = {};
+        state.customVisibleCats[cat] = chk.checked;
+        syncToolbarActiveStates();
+        renderChart();
+        schedulePersistSheet();
       };
     });
+    window.addEventListener('click', () => {
+      document.getElementById('pinDropdownMenu').classList.remove('open');
+    });
+
     document.querySelectorAll('#tfGroup button').forEach(b => {
-      b.onclick = () => {
-        document.querySelectorAll('#tfGroup button').forEach(x => x.classList.remove('active'));
-        b.classList.add('active');
+      b.onclick = async () => {
         state.tf = b.dataset.tf;
-        loadBars();
+        syncToolbarActiveStates();
+        await loadBars();
+        schedulePersistSheet();
       };
     });
-    document.getElementById('btnSync').onclick = syncNow;
-    window.addEventListener('resize', renderChart);
-    loadBars();
+
+    document.getElementById('btnBandToggle').onclick = () => {
+      state.showVolBand = !state.showVolBand;
+      syncToolbarActiveStates();
+      renderChart();
+      schedulePersistSheet();
+    };
+    document.getElementById('btnHorizonView').onclick = () => { resetToHorizonWindow(); renderChart(); schedulePersistSheet(); };
+    document.getElementById('btnFullHistory').onclick = () => {
+      const futLen = (state.futureHorizon && state.futureHorizon.future_dates) ? state.futureHorizon.future_dates.length : 0;
+      state.viewStart = 0; state.viewEnd = state.bars.length + futLen;
+      renderChart(); schedulePersistSheet();
+    };
+    document.getElementById('btnToggleDrawer').onclick = () => toggleDrawer();
+    document.getElementById('btnCloseDrawer').onclick = () => toggleDrawer(false);
+    document.getElementById('tabPinFacts').onclick = () => { state.drawerMode = 'pin'; renderDrawer(); };
+    document.getElementById('tabBarAudit').onclick = () => { state.drawerMode = 'bar'; renderDrawer(); };
+    document.getElementById('tabDevDiag').onclick = () => { state.drawerMode = 'dev'; renderDrawer(); };
+
+    // 🕘 历史对话与 ➕ 新对话
+    document.getElementById('btnHistoryToggle').onclick = () => {
+      const panel = document.getElementById('historyPanel');
+      const willOpen = !panel.classList.contains('open');
+      panel.classList.toggle('open', willOpen);
+      if (willOpen) refreshHistoryList();
+    };
+    document.getElementById('btnCloseHistory').onclick = () => document.getElementById('historyPanel').classList.remove('open');
+    document.getElementById('histScopeCur').onclick = () => {
+      state.historyScope = 'current';
+      document.getElementById('histScopeCur').classList.add('active');
+      document.getElementById('histScopeAll').classList.remove('active');
+      refreshHistoryList();
+    };
+    document.getElementById('histScopeAll').onclick = () => {
+      state.historyScope = 'all';
+      document.getElementById('histScopeAll').classList.add('active');
+      document.getElementById('histScopeCur').classList.remove('active');
+      refreshHistoryList();
+    };
+    document.getElementById('histSearchInput').oninput = () => refreshHistoryList();
+
+    document.getElementById('btnNewThread').onclick = async () => {
+      const res = await fetch('/api/agent/threads', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sheet_id: state.activeSheetId, symbol: state.symbol, timeframe: state.tf }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        state.activeThreadId = data.thread.thread_id;
+        state.messages = [];
+        document.getElementById('historyPanel').classList.remove('open');
+        renderChatStream();
+      }
+    };
+
+    // 📎 多模态附件按钮、Ctrl+V 截图粘贴与拖拽上传
+    const mediaInput = document.getElementById('mediaInput');
+    document.getElementById('btnAttachMedia').onclick = () => mediaInput.click();
+    mediaInput.onchange = e => {
+      if (e.target.files && e.target.files.length) addFilesAsAttachments(e.target.files);
+      mediaInput.value = '';
+    };
+    document.getElementById('chatInput').addEventListener('paste', e => {
+      const items = (e.clipboardData && e.clipboardData.items) || [];
+      const mediaFiles = [];
+      for (const it of items) {
+        if (it.kind === 'file' && /^(image|video|audio)\//.test(it.type)) {
+          const f = it.getAsFile();
+          if (f) mediaFiles.push(f);
+        }
+      }
+      if (mediaFiles.length) addFilesAsAttachments(mediaFiles);
+    });
+    const copilotPaneEl = document.getElementById('copilotPane');
+    copilotPaneEl.addEventListener('dragover', e => e.preventDefault());
+    copilotPaneEl.addEventListener('drop', e => {
+      e.preventDefault();
+      if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) {
+        addFilesAsAttachments(e.dataTransfer.files);
+      }
+    });
+
+    document.getElementById('chatForm').onsubmit = async e => {
+      e.preventDefault();
+      const inp = document.getElementById('chatInput');
+      const val = inp.value;
+      inp.value = '';
+      await sendFollowupMessage(val);
+    };
+
+    // 🔑 连接中心
+    document.getElementById('btnOpenVault').onclick = async () => {
+      await loadVaultStatus();
+      const cfg = state.llmConfig || {};
+      const sel = document.getElementById('cfgProvider');
+      const entries = Object.entries(state.presets || {});
+      if (entries.length) {
+        sel.innerHTML = entries.map(([k, v]) => `<option value="${k}">${escapeHtml(v.label)}</option>`).join('');
+      }
+      sel.value = cfg.provider || 'openrouter_nemotron_vl_free';
+      document.getElementById('cfgBaseUrl').value = cfg.base_url || 'https://openrouter.ai/api/v1';
+      document.getElementById('cfgModel').value = cfg.model || 'nvidia/nemotron-3.5-super-vl:free';
+      document.getElementById('cfgApiKey').value = '';
+      document.getElementById('maskedHint').textContent = cfg.has_key ? `(已就绪: ${cfg.masked_key})` : '(未存 Key)';
+      document.getElementById('vaultModal').classList.add('open');
+    };
+    document.getElementById('btnCloseVault').onclick = () => document.getElementById('vaultModal').classList.remove('open');
+    document.getElementById('cfgProvider').onchange = e => {
+      const p = state.presets[e.target.value];
+      if (p) { document.getElementById('cfgBaseUrl').value = p.base_url; document.getElementById('cfgModel').value = p.model; }
+    };
+    document.getElementById('btnSaveVault').onclick = async () => {
+      await fetch('/api/llm/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          provider: document.getElementById('cfgProvider').value,
+          base_url: document.getElementById('cfgBaseUrl').value,
+          model: document.getElementById('cfgModel').value,
+          api_key: document.getElementById('cfgApiKey').value,
+          clear_key: false,
+        }),
+      });
+      document.getElementById('vaultModal').classList.remove('open');
+      await loadVaultStatus();
+    };
+    document.getElementById('btnClearKey').onclick = async () => {
+      await fetch('/api/llm/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          provider: document.getElementById('cfgProvider').value,
+          base_url: document.getElementById('cfgBaseUrl').value,
+          model: document.getElementById('cfgModel').value,
+          api_key: '',
+          clear_key: true,
+        }),
+      });
+      document.getElementById('vaultModal').classList.remove('open');
+      await loadVaultStatus();
+    };
+
+    // 拦截习惯性 Ctrl+S / Cmd+S：不弹浏览器保存网页窗，直接即时落盘并展示安心提示！
+    window.addEventListener('keydown', async e => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        await persistCurrentSheet();
+        flashAutoSaveToast('✓ 已实时保存当前标签页画布与对话');
+      } else if (e.key === 'Escape' && state.drawerOpen) {
+        toggleDrawer(false);
+      }
+    });
+
+    // ResizeObserver 自适应任意尺寸笔记本 / 2K / 4K 外接显示器与分栏拖拽
+    if (window.ResizeObserver) {
+      new ResizeObserver(() => renderChart()).observe(document.getElementById('chartWrap'));
+    } else {
+      window.addEventListener('resize', renderChart);
+    }
+
+    updateLiveEtClock();
+    setInterval(updateLiveEtClock, 1000);
+    bootstrapWorkspace();
   </script>
 </body>
 </html>
