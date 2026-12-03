@@ -1,0 +1,9 @@
+services:
+  - type: web
+    name: visualize-stock
+    runtime: docker
+    plan: free
+    healthCheckPath: /healthz
+    envVars:
+      - key: PUBLIC_DEMO_MODE
+        value: "1"

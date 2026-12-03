@@ -1,0 +1,25 @@
+# Allow-list build context; no runtime databases, local configuration or teaching materials.
+**
+!Dockerfile
+!requirements.txt
+!src/
+!src/**
+!skills/
+!skills/playbooks/
+!skills/playbooks/**
+!data/
+!data/sample/
+!data/sample/*.csv
+.git
+.venv
+.env
+**/.env*
+docs/
+devlog/
+playgrounds/
+skills/private/
+workbuddy*.md
+岗位调研_*.md
+**/*.sqlite3*
+**/__pycache__/
+**/*.pyc

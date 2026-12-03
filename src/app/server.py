@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+import os
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +17,7 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, StreamingResponse
 import httpx
 from pydantic import BaseModel
+from app.public_guard import install_public_guard, with_public_request_config
 
 from agent.orchestrator import (
     is_structure_replay_intent,
@@ -72,6 +74,7 @@ from storage.workspace_store import (
 )
 
 DEFAULT_DB_PATH = Path(__file__).resolve().parents[2] / "data" / "market_bars.sqlite3"
+load_llm_config = with_public_request_config(load_llm_config)
 STATIC_INDEX = Path(__file__).resolve().parent / "static" / "index.html"
 
 
@@ -146,7 +149,10 @@ def create_app(
 ) -> FastAPI:
     """创建 FastAPI 应用实例（支持测试时注入临时数据库路径与模拟 HTTP 传输层）."""
     active_db = db_path or DEFAULT_DB_PATH
+    if db_path is None and os.environ.get("DB_DIR"):
+        active_db = Path(os.environ["DB_DIR"]) / DEFAULT_DB_PATH.name
     app = FastAPI(title="Visualize_Stock Stage 02 API", version="0.2.0")
+    install_public_guard(app)
 
     @app.get("/", include_in_schema=False)
     def serve_index() -> FileResponse:
