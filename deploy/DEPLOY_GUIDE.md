@@ -1,5 +1,13 @@
 # FastAPI 公网演示部署
 
+Railway 的服务根目录选仓库根，在配置文件路径填写 `/deploy/railway.json`；若服务不支持旧版配置文件，在面板选择根 Dockerfile 并填写健康路径 /healthz。免费额度与账户方案有关，上线前核对用量。Spaces 可选免费 CPU，见 [Docker Space 设置](hf_spaces_dockerfile_notes.md)。
+
+### 手机 4G 验收
+
+- 关闭 Wi-Fi，记录从打开域名到第一根 K 线可见的秒数，分别记录冷启动与刷新。
+- 点财报图钉，观察右侧首段和结束状态，记录首段耗时和是否标明免 Key 预览。
+- 确认 /healthz 显示 public_demo_mode=true；在连接中心不填凭据尝试保存，确认返回 403 和保险箱锁定提示。
+
 部署包含本套件的提交。仓库根目录是 Docker 构建上下文。学习分支的 Stage 03 留有盲写题；上线画笔功能前在完成盲写的发布版本验证。Docker 构建只带应用、公开剧本和样例 CSV。
 
 | 平台 | 操作 |

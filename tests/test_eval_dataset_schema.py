@@ -7,6 +7,18 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def test_expansion_pool():
+    pool = json.loads((ROOT / "tests/eval/golden_set_pool_21_40.json").read_text(encoding="utf8"))
+    assert [c["case_id"] for c in pool] == [f"case_{i}" for i in range(21, 41)]
+    assert len({(c["symbol"], c["start_date"], c["end_date"], c["category"]) for c in pool}) == 20
+    for c in pool:
+        assert c["query"] and c["expected_behavior"] and c["category"]
+        assert c["symbol"] in {"AAPL", "NVDA"}
+        with (ROOT / f"data/sample/{c['symbol'].lower()}_daily.csv").open() as f:
+            days = [date.fromisoformat(b["time"]) for b in csv.DictReader(f)]
+        assert days.index(date.fromisoformat(c["end_date"])) - days.index(date.fromisoformat(c["start_date"])) + 1 == c["lookback"] > 0
+
+
 def test_golden_windows_match_source_calendar_and_case_contract():
     cases = json.loads((ROOT / "tests/eval/golden_set.json").read_text(encoding="utf-8"))
     fields = {"case_id", "symbol", "start_date", "end_date", "lookback",

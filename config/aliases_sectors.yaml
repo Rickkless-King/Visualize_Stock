@@ -1,0 +1,701 @@
+# 60 家美国上市公司，另加 3 个 ETF 基准。离线研究快照。
+# 行业采用本项目宽行业分类。概念由编辑按所列主营行业归类，均非指数成员资格。
+# XLK：发行人持仓 XLSX 的 Ticker 列，2026-12-01；布尔值不随本地时间变化。
+# https://www.ssga.com/library-content/products/fund-data/etfs/us/holdings-daily-us-en-xlk.xlsx
+# 流通市值估算（十亿美元）= 股价 × 自由流通股数 / 1e9，四舍五入至 0.1。
+# 股票价格和默认股数：TradingView 美国 screener (close, time, float_shares_outstanding)。
+# MSFT/V/ABBV 的股数缺失，采用 StockAnalysis Statistics 页 Float（近似股数）。
+# ETF 没有公司流通市值，null 表示不适用。中文/拼音是检索别名。
+as_of: "2026-12-03"
+xlk_holdings_as_of: "2026-12-01"
+items:
+  - symbol: "US:NVDA"
+    ticker: "NVDA"
+    name_en: "NVIDIA Corporation"
+    name_zh: 英伟达
+    pinyin_initials: ywd
+    sector: Technology
+    is_xlk_holding: true
+    themes: ["半导体","GPU"]
+    theme_source: "业务分类参考 TradingView industry: Semiconductors（编辑标签）"
+    approx_market_cap_b: 3518.2
+    cap_inputs: {close_usd: 151.72, price_date: "2026-12-02", float_shares: 23188513900, source: "https://www.tradingview.com/symbols/NASDAQ-NVDA/"}
+  - symbol: "US:MSFT"
+    ticker: "MSFT"
+    name_en: "Microsoft Corporation"
+    name_zh: 微软
+    pinyin_initials: wr
+    sector: Technology
+    is_xlk_holding: true
+    themes: ["云计算","企业软件"]
+    theme_source: "业务分类参考 TradingView industry: Packaged Software（编辑标签）"
+    approx_market_cap_b: 3535.9
+    cap_inputs: {close_usd: 476.54, price_date: "2026-12-02", float_shares: 7420000000, source: "https://www.tradingview.com/symbols/NASDAQ-MSFT/", float_source: "https://stockanalysis.com/stocks/msft/statistics/"}
+  - symbol: "US:AAPL"
+    ticker: "AAPL"
+    name_en: "Apple Inc."
+    name_zh: 苹果
+    pinyin_initials: pg
+    sector: Technology
+    is_xlk_holding: true
+    themes: ["消费电子"]
+    theme_source: "业务分类参考 TradingView industry: Telecommunications Equipment（编辑标签）"
+    approx_market_cap_b: 5094.0
+    cap_inputs: {close_usd: 350.95, price_date: "2026-12-02", float_shares: 14514819488.8, source: "https://www.tradingview.com/symbols/NASDAQ-AAPL/"}
+  - symbol: "US:AVGO"
+    ticker: "AVGO"
+    name_en: "Broadcom Inc."
+    name_zh: 博通
+    pinyin_initials: bt
+    sector: Technology
+    is_xlk_holding: true
+    themes: ["半导体","网络芯片"]
+    theme_source: "业务分类参考 TradingView industry: Semiconductors（编辑标签）"
+    approx_market_cap_b: 1594.0
+    cap_inputs: {close_usd: 340.36, price_date: "2026-12-02", float_shares: 4683274731.360001, source: "https://www.tradingview.com/symbols/NASDAQ-AVGO/"}
+  - symbol: "US:AMD"
+    ticker: "AMD"
+    name_en: "Advanced Micro Devices, Inc."
+    name_zh: 超威半导体
+    pinyin_initials: cwbdt
+    sector: Technology
+    is_xlk_holding: true
+    themes: ["CPU","GPU"]
+    theme_source: "业务分类参考 TradingView industry: Semiconductors（编辑标签）"
+    approx_market_cap_b: 746.9
+    cap_inputs: {close_usd: 457.75, price_date: "2026-12-02", float_shares: 1631732101.36, source: "https://www.tradingview.com/symbols/NASDAQ-AMD/"}
+  - symbol: "US:INTC"
+    ticker: "INTC"
+    name_en: "Intel Corporation"
+    name_zh: 英特尔
+    pinyin_initials: yte
+    sector: Technology
+    is_xlk_holding: true
+    themes: ["半导体","晶圆制造"]
+    theme_source: "业务分类参考 TradingView industry: Semiconductors（编辑标签）"
+    approx_market_cap_b: 276.6
+    cap_inputs: {close_usd: 60.5, price_date: "2026-12-02", float_shares: 4571707880, source: "https://www.tradingview.com/symbols/NASDAQ-INTC/"}
+  - symbol: "US:QCOM"
+    ticker: "QCOM"
+    name_en: "QUALCOMM Incorporated"
+    name_zh: 高通
+    pinyin_initials: gt
+    sector: Technology
+    is_xlk_holding: true
+    themes: ["无线芯片"]
+    theme_source: "业务分类参考 TradingView industry: Semiconductors（编辑标签）"
+    approx_market_cap_b: 177.0
+    cap_inputs: {close_usd: 166.6, price_date: "2026-12-02", float_shares: 1062296000, source: "https://www.tradingview.com/symbols/NASDAQ-QCOM/"}
+  - symbol: "US:TXN"
+    ticker: "TXN"
+    name_en: "Texas Instruments Incorporated"
+    name_zh: 德州仪器
+    pinyin_initials: dzyq
+    sector: Technology
+    is_xlk_holding: true
+    themes: ["模拟芯片"]
+    theme_source: "业务分类参考 TradingView industry: Semiconductors（编辑标签）"
+    approx_market_cap_b: 259.5
+    cap_inputs: {close_usd: 284.85, price_date: "2026-12-02", float_shares: 910870607.79, source: "https://www.tradingview.com/symbols/NASDAQ-TXN/"}
+  - symbol: "US:MU"
+    ticker: "MU"
+    name_en: "Micron Technology, Inc."
+    name_zh: 美光科技
+    pinyin_initials: mgkj
+    sector: Technology
+    is_xlk_holding: true
+    themes: ["存储芯片"]
+    theme_source: "业务分类参考 TradingView industry: Semiconductors（编辑标签）"
+    approx_market_cap_b: 918.6
+    cap_inputs: {close_usd: 719.51, price_date: "2026-12-02", float_shares: 1276692683.56, source: "https://www.tradingview.com/symbols/NASDAQ-MU/"}
+  - symbol: "US:AMAT"
+    ticker: "AMAT"
+    name_en: "Applied Materials, Inc."
+    name_zh: 应用材料
+    pinyin_initials: yycl
+    sector: Technology
+    is_xlk_holding: true
+    themes: ["半导体设备"]
+    theme_source: "业务分类参考 TradingView industry: Industrial Machinery（编辑标签）"
+    approx_market_cap_b: 261.6
+    cap_inputs: {close_usd: 331.23, price_date: "2026-12-02", float_shares: 789645680.537, source: "https://www.tradingview.com/symbols/NASDAQ-AMAT/"}
+  - symbol: "US:LRCX"
+    ticker: "LRCX"
+    name_en: "Lam Research Corporation"
+    name_zh: 泛林集团
+    pinyin_initials: fljt
+    sector: Technology
+    is_xlk_holding: true
+    themes: ["半导体设备"]
+    theme_source: "业务分类参考 TradingView industry: Industrial Machinery（编辑标签）"
+    approx_market_cap_b: 247.9
+    cap_inputs: {close_usd: 199.11, price_date: "2026-12-02", float_shares: 1245216376.95, source: "https://www.tradingview.com/symbols/NASDAQ-LRCX/"}
+  - symbol: "US:KLAC"
+    ticker: "KLAC"
+    name_en: "KLA Corporation"
+    name_zh: 科磊
+    pinyin_initials: kl
+    sector: Technology
+    is_xlk_holding: true
+    themes: ["晶圆检测"]
+    theme_source: "业务分类参考 TradingView industry: Semiconductors（编辑标签）"
+    approx_market_cap_b: 191.3
+    cap_inputs: {close_usd: 146.96, price_date: "2026-12-02", float_shares: 1301845969.1999998, source: "https://www.tradingview.com/symbols/NASDAQ-KLAC/"}
+  - symbol: "US:ADI"
+    ticker: "ADI"
+    name_en: "Analog Devices, Inc."
+    name_zh: 亚德诺
+    pinyin_initials: ydn
+    sector: Technology
+    is_xlk_holding: true
+    themes: ["模拟芯片"]
+    theme_source: "业务分类参考 TradingView industry: Semiconductors（编辑标签）"
+    approx_market_cap_b: 169.4
+    cap_inputs: {close_usd: 351.77, price_date: "2026-12-02", float_shares: 481464000.564, source: "https://www.tradingview.com/symbols/NASDAQ-ADI/"}
+  - symbol: "US:ORCL"
+    ticker: "ORCL"
+    name_en: "Oracle Corporation"
+    name_zh: 甲骨文
+    pinyin_initials: jgw
+    sector: Technology
+    is_xlk_holding: true
+    themes: ["数据库","云计算"]
+    theme_source: "业务分类参考 TradingView industry: Packaged Software（编辑标签）"
+    approx_market_cap_b: 205.1
+    cap_inputs: {close_usd: 107.19, price_date: "2026-12-02", float_shares: 1913088989.15, source: "https://www.tradingview.com/symbols/NYSE-ORCL/"}
+  - symbol: "US:CRM"
+    ticker: "CRM"
+    name_en: "Salesforce, Inc."
+    name_zh: 赛富时
+    pinyin_initials: sfs
+    sector: Technology
+    is_xlk_holding: true
+    themes: ["企业软件","客户关系管理"]
+    theme_source: "业务分类参考 TradingView industry: Packaged Software（编辑标签）"
+    approx_market_cap_b: 153.3
+    cap_inputs: {close_usd: 192.37, price_date: "2026-12-02", float_shares: 797048341, source: "https://www.tradingview.com/symbols/NYSE-CRM/"}
+  - symbol: "US:ADBE"
+    ticker: "ADBE"
+    name_en: "Adobe Inc."
+    name_zh: 奥多比
+    pinyin_initials: adb
+    sector: Technology
+    is_xlk_holding: true
+    themes: ["创意软件"]
+    theme_source: "业务分类参考 TradingView industry: Packaged Software（编辑标签）"
+    approx_market_cap_b: 86.6
+    cap_inputs: {close_usd: 222.81, price_date: "2026-12-02", float_shares: 388492045.2, source: "https://www.tradingview.com/symbols/NASDAQ-ADBE/"}
+  - symbol: "US:NOW"
+    ticker: "NOW"
+    name_en: "ServiceNow, Inc."
+    name_zh: 服务现在
+    pinyin_initials: fwxz
+    sector: Technology
+    is_xlk_holding: true
+    themes: ["企业软件","工作流"]
+    theme_source: "业务分类参考 TradingView industry: Packaged Software（编辑标签）"
+    approx_market_cap_b: 92.6
+    cap_inputs: {close_usd: 90.04, price_date: "2026-12-02", float_shares: 1028651771.9999999, source: "https://www.tradingview.com/symbols/NYSE-NOW/"}
+  - symbol: "US:PANW"
+    ticker: "PANW"
+    name_en: "Palo Alto Networks, Inc."
+    name_zh: 派拓网络
+    pinyin_initials: ptwl
+    sector: Technology
+    is_xlk_holding: true
+    themes: ["网络安全"]
+    theme_source: "业务分类参考 TradingView industry: Packaged Software（编辑标签）"
+    approx_market_cap_b: 329.0
+    cap_inputs: {close_usd: 404.58, price_date: "2026-12-02", float_shares: 813189827, source: "https://www.tradingview.com/symbols/NASDAQ-PANW/"}
+  - symbol: "US:CRWD"
+    ticker: "CRWD"
+    name_en: "CrowdStrike Holdings, Inc. Class A"
+    name_zh: 众击
+    pinyin_initials: zj
+    sector: Technology
+    is_xlk_holding: true
+    themes: ["网络安全"]
+    theme_source: "业务分类参考 TradingView industry: Packaged Software（编辑标签）"
+    approx_market_cap_b: 238.8
+    cap_inputs: {close_usd: 239.25, price_date: "2026-12-02", float_shares: 998102090.2, source: "https://www.tradingview.com/symbols/NASDAQ-CRWD/"}
+  - symbol: "US:PLTR"
+    ticker: "PLTR"
+    name_en: "Palantir Technologies Inc. Class A"
+    name_zh: 帕兰提尔
+    pinyin_initials: plte
+    sector: Technology
+    is_xlk_holding: true
+    themes: ["AI软件","数据分析"]
+    theme_source: "业务分类参考 TradingView industry: Packaged Software（编辑标签）"
+    approx_market_cap_b: 407.3
+    cap_inputs: {close_usd: 183.84, price_date: "2026-12-02", float_shares: 2215555740.93, source: "https://www.tradingview.com/symbols/NASDAQ-PLTR/"}
+  - symbol: "US:CSCO"
+    ticker: "CSCO"
+    name_en: "Cisco Systems, Inc."
+    name_zh: 思科
+    pinyin_initials: sk
+    sector: Technology
+    is_xlk_holding: true
+    themes: ["网络设备"]
+    theme_source: "业务分类参考 TradingView industry: Telecommunications Equipment（编辑标签）"
+    approx_market_cap_b: 398.9
+    cap_inputs: {close_usd: 101.44, price_date: "2026-12-02", float_shares: 3932578105.2000003, source: "https://www.tradingview.com/symbols/NASDAQ-CSCO/"}
+  - symbol: "US:IBM"
+    ticker: "IBM"
+    name_en: "International Business Machines Corporation"
+    name_zh: 国际商业机器
+    pinyin_initials: gjsyjq
+    sector: Technology
+    is_xlk_holding: true
+    themes: ["混合云"]
+    theme_source: "业务分类参考 TradingView industry: Information Technology Services（编辑标签）"
+    approx_market_cap_b: 238.6
+    cap_inputs: {close_usd: 252.66, price_date: "2026-12-02", float_shares: 944195726.541, source: "https://www.tradingview.com/symbols/NYSE-IBM/"}
+  - symbol: "US:GTLB"
+    ticker: "GTLB"
+    name_en: "Gitlab, Inc. Class A"
+    name_zh: 吉特莱布
+    pinyin_initials: jtlb
+    sector: Technology
+    is_xlk_holding: false
+    themes: ["开发工具"]
+    theme_source: "业务分类参考 TradingView industry: Packaged Software（编辑标签）"
+    approx_market_cap_b: 7.8
+    cap_inputs: {close_usd: 53.71, price_date: "2026-12-02", float_shares: 144723626.5, source: "https://www.tradingview.com/symbols/NASDAQ-GTLB/"}
+  - symbol: "US:DOCU"
+    ticker: "DOCU"
+    name_en: "DocuSign, Inc."
+    name_zh: 多库签署
+    pinyin_initials: dkqs
+    sector: Technology
+    is_xlk_holding: false
+    themes: ["电子签名"]
+    theme_source: "业务分类参考 TradingView industry: Packaged Software（编辑标签）"
+    approx_market_cap_b: 15.1
+    cap_inputs: {close_usd: 81.1, price_date: "2026-12-02", float_shares: 185728442.342, source: "https://www.tradingview.com/symbols/NASDAQ-DOCU/"}
+  - symbol: "US:DBX"
+    ticker: "DBX"
+    name_en: "Dropbox, Inc. Class A"
+    name_zh: 多宝箱
+    pinyin_initials: dbx
+    sector: Technology
+    is_xlk_holding: false
+    themes: ["云存储"]
+    theme_source: "业务分类参考 TradingView industry: Packaged Software（编辑标签）"
+    approx_market_cap_b: 4.8
+    cap_inputs: {close_usd: 36.97, price_date: "2026-12-02", float_shares: 130093904.24200001, source: "https://www.tradingview.com/symbols/NASDAQ-DBX/"}
+  - symbol: "US:ASAN"
+    ticker: "ASAN"
+    name_en: "Asana, Inc. Class A"
+    name_zh: 阿萨纳
+    pinyin_initials: asn
+    sector: Technology
+    is_xlk_holding: false
+    themes: ["协作软件"]
+    theme_source: "业务分类参考 TradingView industry: Packaged Software（编辑标签）"
+    approx_market_cap_b: 0.8
+    cap_inputs: {close_usd: 9.05, price_date: "2026-12-02", float_shares: 89025556.794, source: "https://www.tradingview.com/symbols/NYSE-ASAN/"}
+  - symbol: "US:FSLY"
+    ticker: "FSLY"
+    name_en: "Fastly, Inc. Class A"
+    name_zh: 法斯利
+    pinyin_initials: fsl
+    sector: Technology
+    is_xlk_holding: false
+    themes: ["边缘计算"]
+    theme_source: "业务分类参考 TradingView industry: Information Technology Services（编辑标签）"
+    approx_market_cap_b: 2.7
+    cap_inputs: {close_usd: 17.68, price_date: "2026-12-02", float_shares: 150831777.20000002, source: "https://www.tradingview.com/symbols/NASDAQ-FSLY/"}
+  - symbol: "US:NET"
+    ticker: "NET"
+    name_en: "Cloudflare Inc Class A"
+    name_zh: 云闪
+    pinyin_initials: ys
+    sector: Technology
+    is_xlk_holding: false
+    themes: ["网络安全","边缘计算"]
+    theme_source: "业务分类参考 TradingView industry: Information Technology Services（编辑标签）"
+    approx_market_cap_b: 105.5
+    cap_inputs: {close_usd: 329.98, price_date: "2026-12-02", float_shares: 319569927.831, source: "https://www.tradingview.com/symbols/NYSE-NET/"}
+  - symbol: "US:JPM"
+    ticker: "JPM"
+    name_en: "JPMorgan Chase & Co."
+    name_zh: 摩根大通
+    pinyin_initials: mgdt
+    sector: Financials
+    is_xlk_holding: false
+    themes: ["银行"]
+    theme_source: "业务分类参考 TradingView industry: Major Banks（编辑标签）"
+    approx_market_cap_b: 859.6
+    cap_inputs: {close_usd: 325.1, price_date: "2026-12-02", float_shares: 2644182910.17, source: "https://www.tradingview.com/symbols/NYSE-JPM/"}
+  - symbol: "US:BAC"
+    ticker: "BAC"
+    name_en: "Bank of America Corp"
+    name_zh: 美国银行
+    pinyin_initials: mgyh
+    sector: Financials
+    is_xlk_holding: false
+    themes: ["银行"]
+    theme_source: "业务分类参考 TradingView industry: Major Banks（编辑标签）"
+    approx_market_cap_b: 333.8
+    cap_inputs: {close_usd: 48.5, price_date: "2026-12-02", float_shares: 6883359687.18, source: "https://www.tradingview.com/symbols/NYSE-BAC/"}
+  - symbol: "US:WFC"
+    ticker: "WFC"
+    name_en: "Wells Fargo & Company"
+    name_zh: 富国银行
+    pinyin_initials: fgyh
+    sector: Financials
+    is_xlk_holding: false
+    themes: ["银行"]
+    theme_source: "业务分类参考 TradingView industry: Major Banks（编辑标签）"
+    approx_market_cap_b: 245.2
+    cap_inputs: {close_usd: 81.86, price_date: "2026-12-02", float_shares: 2995804274.1, source: "https://www.tradingview.com/symbols/NYSE-WFC/"}
+  - symbol: "US:GS"
+    ticker: "GS"
+    name_en: "Goldman Sachs Group, Inc."
+    name_zh: 高盛
+    pinyin_initials: gs
+    sector: Financials
+    is_xlk_holding: false
+    themes: ["投资银行"]
+    theme_source: "业务分类参考 TradingView industry: Investment Banks/Brokers（编辑标签）"
+    approx_market_cap_b: 243.1
+    cap_inputs: {close_usd: 846.95, price_date: "2026-12-02", float_shares: 287022245.37, source: "https://www.tradingview.com/symbols/NYSE-GS/"}
+  - symbol: "US:MS"
+    ticker: "MS"
+    name_en: "Morgan Stanley"
+    name_zh: 摩根士丹利
+    pinyin_initials: mgsdl
+    sector: Financials
+    is_xlk_holding: false
+    themes: ["投资银行"]
+    theme_source: "业务分类参考 TradingView industry: Investment Managers（编辑标签）"
+    approx_market_cap_b: 207.4
+    cap_inputs: {close_usd: 174.79, price_date: "2026-12-02", float_shares: 1186641211.52, source: "https://www.tradingview.com/symbols/NYSE-MS/"}
+  - symbol: "US:V"
+    ticker: "V"
+    name_en: "Visa Inc. Class A"
+    name_zh: 维萨
+    pinyin_initials: ws
+    sector: Financials
+    is_xlk_holding: false
+    themes: ["支付网络"]
+    theme_source: "业务分类参考 TradingView industry: Finance/Rental/Leasing（编辑标签）"
+    approx_market_cap_b: 757.9
+    cap_inputs: {close_usd: 433.11, price_date: "2026-12-02", float_shares: 1750000000, source: "https://www.tradingview.com/symbols/NYSE-V/", float_source: "https://stockanalysis.com/stocks/v/statistics/"}
+  - symbol: "US:MA"
+    ticker: "MA"
+    name_en: "Mastercard Incorporated Class A"
+    name_zh: 万事达
+    pinyin_initials: wsd
+    sector: Financials
+    is_xlk_holding: false
+    themes: ["支付网络"]
+    theme_source: "业务分类参考 TradingView industry: Finance/Rental/Leasing（编辑标签）"
+    approx_market_cap_b: 539.1
+    cap_inputs: {close_usd: 672.19, price_date: "2026-12-02", float_shares: 802022976.234, source: "https://www.tradingview.com/symbols/NYSE-MA/"}
+  - symbol: "US:AXP"
+    ticker: "AXP"
+    name_en: "American Express Company"
+    name_zh: 美国运通
+    pinyin_initials: mgyt
+    sector: Financials
+    is_xlk_holding: false
+    themes: ["支付网络"]
+    theme_source: "业务分类参考 TradingView industry: Finance/Rental/Leasing（编辑标签）"
+    approx_market_cap_b: 214.6
+    cap_inputs: {close_usd: 320.43, price_date: "2026-12-02", float_shares: 669733926.56, source: "https://www.tradingview.com/symbols/NYSE-AXP/"}
+  - symbol: "US:BLK"
+    ticker: "BLK"
+    name_en: "BlackRock, Inc."
+    name_zh: 贝莱德
+    pinyin_initials: bld
+    sector: Financials
+    is_xlk_holding: false
+    themes: ["资产管理"]
+    theme_source: "业务分类参考 TradingView industry: Investment Managers（编辑标签）"
+    approx_market_cap_b: 167.4
+    cap_inputs: {close_usd: 1167.61, price_date: "2026-12-02", float_shares: 143353650.514, source: "https://www.tradingview.com/symbols/NYSE-BLK/"}
+  - symbol: "US:SCHW"
+    ticker: "SCHW"
+    name_en: "Charles Schwab Corp"
+    name_zh: 嘉信理财
+    pinyin_initials: jxlc
+    sector: Financials
+    is_xlk_holding: false
+    themes: ["券商"]
+    theme_source: "业务分类参考 TradingView industry: Investment Banks/Brokers（编辑标签）"
+    approx_market_cap_b: 150.3
+    cap_inputs: {close_usd: 92.36, price_date: "2026-12-02", float_shares: 1627028504.53, source: "https://www.tradingview.com/symbols/NYSE-SCHW/"}
+  - symbol: "US:AMZN"
+    ticker: "AMZN"
+    name_en: "Amazon.com, Inc."
+    name_zh: 亚马逊
+    pinyin_initials: ymx
+    sector: Consumer Discretionary
+    is_xlk_holding: false
+    themes: ["电商","云计算"]
+    theme_source: "业务分类参考 TradingView industry: Internet Retail（编辑标签）"
+    approx_market_cap_b: 2583.0
+    cap_inputs: {close_usd: 262.47, price_date: "2026-12-02", float_shares: 9841121254.1, source: "https://www.tradingview.com/symbols/NASDAQ-AMZN/"}
+  - symbol: "US:TSLA"
+    ticker: "TSLA"
+    name_en: "Tesla, Inc."
+    name_zh: 特斯拉
+    pinyin_initials: tsl
+    sector: Consumer Discretionary
+    is_xlk_holding: false
+    themes: ["电动车"]
+    theme_source: "业务分类参考 TradingView industry: Motor Vehicles（编辑标签）"
+    approx_market_cap_b: 1199.1
+    cap_inputs: {close_usd: 424.59, price_date: "2026-12-02", float_shares: 2824207492.4, source: "https://www.tradingview.com/symbols/NASDAQ-TSLA/"}
+  - symbol: "US:HD"
+    ticker: "HD"
+    name_en: "Home Depot, Inc."
+    name_zh: 家得宝
+    pinyin_initials: jdb
+    sector: Consumer Discretionary
+    is_xlk_holding: false
+    themes: ["家居零售"]
+    theme_source: "业务分类参考 TradingView industry: Home Improvement Chains（编辑标签）"
+    approx_market_cap_b: 355.3
+    cap_inputs: {close_usd: 356.33, price_date: "2026-12-02", float_shares: 997031765.6559999, source: "https://www.tradingview.com/symbols/NYSE-HD/"}
+  - symbol: "US:LOW"
+    ticker: "LOW"
+    name_en: "Lowe's Companies, Inc."
+    name_zh: 劳氏
+    pinyin_initials: ls
+    sector: Consumer Discretionary
+    is_xlk_holding: false
+    themes: ["家居零售"]
+    theme_source: "业务分类参考 TradingView industry: Home Improvement Chains（编辑标签）"
+    approx_market_cap_b: 132.5
+    cap_inputs: {close_usd: 236.47, price_date: "2026-12-02", float_shares: 560358472.008, source: "https://www.tradingview.com/symbols/NYSE-LOW/"}
+  - symbol: "US:MCD"
+    ticker: "MCD"
+    name_en: "McDonald's Corporation"
+    name_zh: 麦当劳
+    pinyin_initials: mdl
+    sector: Consumer Discretionary
+    is_xlk_holding: false
+    themes: ["餐饮"]
+    theme_source: "业务分类参考 TradingView industry: Restaurants（编辑标签）"
+    approx_market_cap_b: 196.5
+    cap_inputs: {close_usd: 278.6, price_date: "2026-12-02", float_shares: 705458927.33, source: "https://www.tradingview.com/symbols/NYSE-MCD/"}
+  - symbol: "US:NKE"
+    ticker: "NKE"
+    name_en: "NIKE, Inc. Class B"
+    name_zh: 耐克
+    pinyin_initials: nk
+    sector: Consumer Discretionary
+    is_xlk_holding: false
+    themes: ["运动服饰"]
+    theme_source: "业务分类参考 TradingView industry: Apparel/Footwear（编辑标签）"
+    approx_market_cap_b: 41.7
+    cap_inputs: {close_usd: 35.46, price_date: "2026-12-02", float_shares: 1175031939.6, source: "https://www.tradingview.com/symbols/NYSE-NKE/"}
+  - symbol: "US:SBUX"
+    ticker: "SBUX"
+    name_en: "Starbucks Corporation"
+    name_zh: 星巴克
+    pinyin_initials: xbk
+    sector: Consumer Discretionary
+    is_xlk_holding: false
+    themes: ["咖啡连锁"]
+    theme_source: "业务分类参考 TradingView industry: Restaurants（编辑标签）"
+    approx_market_cap_b: 125.2
+    cap_inputs: {close_usd: 110.01, price_date: "2026-12-02", float_shares: 1137660186, source: "https://www.tradingview.com/symbols/NASDAQ-SBUX/"}
+  - symbol: "US:BKNG"
+    ticker: "BKNG"
+    name_en: "Booking Holdings Inc."
+    name_zh: 缤客
+    pinyin_initials: bk
+    sector: Consumer Discretionary
+    is_xlk_holding: false
+    themes: ["在线旅游"]
+    theme_source: "业务分类参考 TradingView industry: Other Consumer Services（编辑标签）"
+    approx_market_cap_b: 112.4
+    cap_inputs: {close_usd: 151.4, price_date: "2026-12-02", float_shares: 742090143.6340001, source: "https://www.tradingview.com/symbols/NASDAQ-BKNG/"}
+  - symbol: "US:WMT"
+    ticker: "WMT"
+    name_en: "Walmart Inc."
+    name_zh: 沃尔玛
+    pinyin_initials: wem
+    sector: Consumer Staples
+    is_xlk_holding: false
+    themes: ["综合零售"]
+    theme_source: "业务分类参考 TradingView industry: Specialty Stores（编辑标签）"
+    approx_market_cap_b: 558.1
+    cap_inputs: {close_usd: 126.64, price_date: "2026-12-02", float_shares: 4407111581.67, source: "https://www.tradingview.com/symbols/NASDAQ-WMT/"}
+  - symbol: "US:COST"
+    ticker: "COST"
+    name_en: "Costco Wholesale Corporation"
+    name_zh: 好市多
+    pinyin_initials: hsd
+    sector: Consumer Staples
+    is_xlk_holding: false
+    themes: ["仓储零售"]
+    theme_source: "业务分类参考 TradingView industry: Specialty Stores（编辑标签）"
+    approx_market_cap_b: 482.6
+    cap_inputs: {close_usd: 1090.29, price_date: "2026-12-02", float_shares: 442618958.521, source: "https://www.tradingview.com/symbols/NASDAQ-COST/"}
+  - symbol: "US:KO"
+    ticker: "KO"
+    name_en: "Coca-Cola Company"
+    name_zh: 可口可乐
+    pinyin_initials: kkkl
+    sector: Consumer Staples
+    is_xlk_holding: false
+    themes: ["饮料"]
+    theme_source: "业务分类参考 TradingView industry: Beverages: Non-Alcoholic（编辑标签）"
+    approx_market_cap_b: 404.1
+    cap_inputs: {close_usd: 94.58, price_date: "2026-12-02", float_shares: 4272535230.6000004, source: "https://www.tradingview.com/symbols/NYSE-KO/"}
+  - symbol: "US:PEP"
+    ticker: "PEP"
+    name_en: "PepsiCo, Inc."
+    name_zh: 百事
+    pinyin_initials: bs
+    sector: Consumer Staples
+    is_xlk_holding: false
+    themes: ["饮料","食品"]
+    theme_source: "业务分类参考 TradingView industry: Food: Specialty/Candy（编辑标签）"
+    approx_market_cap_b: 192.1
+    cap_inputs: {close_usd: 141.37, price_date: "2026-12-02", float_shares: 1358568652.86, source: "https://www.tradingview.com/symbols/NASDAQ-PEP/"}
+  - symbol: "US:PG"
+    ticker: "PG"
+    name_en: "Procter & Gamble Company"
+    name_zh: 宝洁
+    pinyin_initials: bj
+    sector: Consumer Staples
+    is_xlk_holding: false
+    themes: ["日用消费"]
+    theme_source: "业务分类参考 TradingView industry: Household/Personal Care（编辑标签）"
+    approx_market_cap_b: 403.7
+    cap_inputs: {close_usd: 174.32, price_date: "2026-12-02", float_shares: 2316120469.52, source: "https://www.tradingview.com/symbols/NYSE-PG/"}
+  - symbol: "US:LLY"
+    ticker: "LLY"
+    name_en: "Eli Lilly and Company"
+    name_zh: 礼来
+    pinyin_initials: ll
+    sector: Health Care
+    is_xlk_holding: false
+    themes: ["创新药"]
+    theme_source: "业务分类参考 TradingView industry: Pharmaceuticals: Major（编辑标签）"
+    approx_market_cap_b: 1196.0
+    cap_inputs: {close_usd: 1410.55, price_date: "2026-12-02", float_shares: 847862423.9150001, source: "https://www.tradingview.com/symbols/NYSE-LLY/"}
+  - symbol: "US:JNJ"
+    ticker: "JNJ"
+    name_en: "Johnson & Johnson"
+    name_zh: 强生
+    pinyin_initials: qs
+    sector: Health Care
+    is_xlk_holding: false
+    themes: ["制药","医疗器械"]
+    theme_source: "业务分类参考 TradingView industry: Pharmaceuticals: Major（编辑标签）"
+    approx_market_cap_b: 643.2
+    cap_inputs: {close_usd: 267.53, price_date: "2026-12-02", float_shares: 2404361045.25, source: "https://www.tradingview.com/symbols/NYSE-JNJ/"}
+  - symbol: "US:MRK"
+    ticker: "MRK"
+    name_en: "Merck & Co., Inc."
+    name_zh: 默沙东
+    pinyin_initials: msd
+    sector: Health Care
+    is_xlk_holding: false
+    themes: ["制药"]
+    theme_source: "业务分类参考 TradingView industry: Pharmaceuticals: Major（编辑标签）"
+    approx_market_cap_b: 351.5
+    cap_inputs: {close_usd: 142.72, price_date: "2026-12-02", float_shares: 2462705862, source: "https://www.tradingview.com/symbols/NYSE-MRK/"}
+  - symbol: "US:ABBV"
+    ticker: "ABBV"
+    name_en: "AbbVie, Inc."
+    name_zh: 艾伯维
+    pinyin_initials: abw
+    sector: Health Care
+    is_xlk_holding: false
+    themes: ["制药"]
+    theme_source: "业务分类参考 TradingView industry: Pharmaceuticals: Major（编辑标签）"
+    approx_market_cap_b: 503.7
+    cap_inputs: {close_usd: 286.2, price_date: "2026-12-02", float_shares: 1760000000, source: "https://www.tradingview.com/symbols/NYSE-ABBV/", float_source: "https://stockanalysis.com/stocks/abbv/statistics/"}
+  - symbol: "US:TMO"
+    ticker: "TMO"
+    name_en: "Thermo Fisher Scientific Inc."
+    name_zh: 赛默飞世尔
+    pinyin_initials: smfse
+    sector: Health Care
+    is_xlk_holding: false
+    themes: ["科学仪器"]
+    theme_source: "业务分类参考 TradingView industry: Medical Specialties（编辑标签）"
+    approx_market_cap_b: 259.6
+    cap_inputs: {close_usd: 702.5, price_date: "2026-12-02", float_shares: 369552287.884, source: "https://www.tradingview.com/symbols/NYSE-TMO/"}
+  - symbol: "US:ABT"
+    ticker: "ABT"
+    name_en: "Abbott Laboratories"
+    name_zh: 雅培
+    pinyin_initials: yp
+    sector: Health Care
+    is_xlk_holding: false
+    themes: ["医疗器械"]
+    theme_source: "业务分类参考 TradingView industry: Medical Specialties（编辑标签）"
+    approx_market_cap_b: 182.5
+    cap_inputs: {close_usd: 106.08, price_date: "2026-12-02", float_shares: 1720077942.94, source: "https://www.tradingview.com/symbols/NYSE-ABT/"}
+  - symbol: "US:UNH"
+    ticker: "UNH"
+    name_en: "UnitedHealth Group Incorporated"
+    name_zh: 联合健康
+    pinyin_initials: lhjk
+    sector: Health Care
+    is_xlk_holding: false
+    themes: ["健康保险"]
+    theme_source: "业务分类参考 TradingView industry: Managed Health Care（编辑标签）"
+    approx_market_cap_b: 321.1
+    cap_inputs: {close_usd: 359.25, price_date: "2026-12-02", float_shares: 893877920.938, source: "https://www.tradingview.com/symbols/NYSE-UNH/"}
+  - symbol: "US:ISRG"
+    ticker: "ISRG"
+    name_en: "Intuitive Surgical, Inc."
+    name_zh: 直觉外科
+    pinyin_initials: zjwk
+    sector: Health Care
+    is_xlk_holding: false
+    themes: ["手术机器人"]
+    theme_source: "业务分类参考 TradingView industry: Medical Specialties（编辑标签）"
+    approx_market_cap_b: 144.7
+    cap_inputs: {close_usd: 420.49, price_date: "2026-12-02", float_shares: 344217145.356, source: "https://www.tradingview.com/symbols/NASDAQ-ISRG/"}
+  - symbol: "US:AMGN"
+    ticker: "AMGN"
+    name_en: "Amgen Inc."
+    name_zh: 安进
+    pinyin_initials: aj
+    sector: Health Care
+    is_xlk_holding: false
+    themes: ["生物制药"]
+    theme_source: "业务分类参考 TradingView industry: Biotechnology（编辑标签）"
+    approx_market_cap_b: 260.3
+    cap_inputs: {close_usd: 482.4, price_date: "2026-12-02", float_shares: 539676556.992, source: "https://www.tradingview.com/symbols/NASDAQ-AMGN/"}
+  - symbol: "US:SPY"
+    ticker: "SPY"
+    name_en: "State Street SPDR S&P 500 ETF Trust"
+    name_zh: 标普五百ETF
+    pinyin_initials: bpwb
+    sector: ETF
+    is_xlk_holding: false
+    themes: ["美国大盘"]
+    theme_source: "https://www.ssga.com/us/en/intermediary/etfs/state-street-spdr-sp-500-etf-trust-spy"
+    approx_market_cap_b: null
+  - symbol: "US:QQQ"
+    ticker: "QQQ"
+    name_en: "Invesco QQQ Trust"
+    name_zh: 纳指一百ETF
+    pinyin_initials: nzyb
+    sector: ETF
+    is_xlk_holding: false
+    themes: ["纳斯达克100"]
+    theme_source: "https://www.invesco.com/qqq-etf/en/home.html"
+    approx_market_cap_b: null
+  - symbol: "US:XLK"
+    ticker: "XLK"
+    name_en: "State Street Technology Select Sector SPDR ETF"
+    name_zh: 科技精选行业ETF
+    pinyin_initials: kjjxhy
+    sector: ETF
+    is_xlk_holding: false
+    themes: ["科技行业基准"]
+    theme_source: "https://www.ssga.com/us/en/intermediary/etfs/state-street-technology-select-sector-spdr-etf-xlk"
+    approx_market_cap_b: null
