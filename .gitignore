@@ -25,6 +25,8 @@ devlog/
 playgrounds/
 skills/private/
 tests/evals_private/
+workbuddy*.md
+岗位调研_*.md
 
 # Local Market Data, Models & Databases
 data/*

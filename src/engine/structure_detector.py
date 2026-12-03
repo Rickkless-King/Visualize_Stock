@@ -26,7 +26,8 @@ def make_swing_point(
     price: float,
     confirmed_time: str,
 ) -> dict[str, Any]:
-    """组装一颗紧贴 K 线真实针尖的标准局部拐点字典（已写好，直接调用即可）."""
+    """组装一颗紧贴 K 线真实针尖的标准局部拐点字典（已写好，盲写时可直接调用）."""
+    # 为什么这么写：统一封装 H1/L1 命名、价格两位小数取整与 confirmed_time 滞后字段，避免下游卡尺、画笔与评测脚本各造各的字段名。
     return {
         "id": f"{prefix}{seq}",
         "kind": "swing_high" if prefix == "H" else "swing_low",
@@ -38,7 +39,7 @@ def make_swing_point(
 
 
 # =====================================================================
-# 积木 1（Step 3.1）：局部波峰波谷拐点提取器 —— detect_swing_points
+# 积木 1（Stage 03 · Step 3.1 【红区全函数盲写】）：detect_swing_points
 # =====================================================================
 def detect_swing_points(
     bars: list[BarDict],
@@ -48,54 +49,19 @@ def detect_swing_points(
     """扫描 K 线序列，提取严格高于/低于左右邻居的真实针尖波峰 (H1, H2...) 与波谷 (L1, L2...).
 
     🔗 全链路位置：
-      • 谁触发我：你在网页抽屉点击『📐 拐点几何卡尺』或对右侧 Agent 说『把近三个月走势分三步边讲边画给我』 -> build_structure_caliper() 调用我；
-      • 上游传什么进来：按时间升序的 K 线列表 bars（如近 68 根 NVDA 日线），以及左右邻居观察窗 left_span=3、right_span=3；
-      • 我的返回值交给谁：把算准的波峰/波谷字典喂给 Agent 2.0 的侦察工具 inspect_structure_caliper，彻底杜绝大模型凭空猜价格悬空画线！
+      网页点击『📐 拐点几何卡尺』或右侧发起结构复盘 -> build_structure_caliper() 调用我 -> 返回精确拐点供 Agent 2.0 选用。
+
+    📋 函数契约（只看签名与测试，从零独立实现整个函数）：
+      - 输入：按时间升序的 K 线列表 bars，以及左右各观察的邻居根数 left_span=3, right_span=3；
+      - 输出：{"swing_highs": [...], "swing_lows": [...]}（拐点字典可直接调用上方 make_swing_point(...) 生成）。
+
+    🧭 挖空四选三自检清单（写前先在白纸设计好）：
+      1. [边界判断] 若 bars 长度不足以凑齐「左 left_span + 自己 1 根 + 右 right_span」，返回什么空结构？哪些下标区间才允许作为候选中心点？
+      2. [数据结构] 为什么要按顺序分别塞进 swing_highs 与 swing_lows 两个列表，并在外层包成字典返回？
+      3. [未来函数契约] 为什么邻居窗口不能包含第 i 根自己？confirmed_time 应当取右侧第几根邻居的时间才不会偷看未来？
+      4. [极端行情] 若同一根超长上下影线既高于左右最高又低于左右最低，分支怎么写才不会漏掉其中一个？
     """
-    if len(bars) < left_span + right_span + 1:
-        return {"swing_highs": [], "swing_lows": []}
-
-    swing_highs: list[dict[str, Any]] = []
-    swing_lows: list[dict[str, Any]] = []
-
-    for i in range(left_span, len(bars) - right_span):
-        cur_bar = bars[i]
-        cur_high = float(cur_bar["high"])
-        cur_low = float(cur_bar["low"])
-        confirmed_time = str(bars[i + right_span]["time"])
-
-        # 左右两侧各取 left_span / right_span 根邻居 K 线（严格不含当前第 i 根自己）
-        neighbors = bars[i - left_span : i] + bars[i + 1 : i + right_span + 1]
-        max_neighbor_high = max(float(b["high"]) for b in neighbors)
-        min_neighbor_low = min(float(b["low"]) for b in neighbors)
-
-        # -------------------------------------------------------------
-        # 🌱 Stage 03 · Step 3.1 温柔填空（仅需写 5 行最朴素的 if + append + return！）
-        #
-        # 🎬 两条真数据慢动作回放（来自真实 nvda_daily.csv 近三个月窗口）：
-        # • 案例 A（普通反弹日 '2026-09-15'）：cur_high=213.94, cur_low=211.16；
-        #   左右 6 根邻居里最高有 '2026-09-11' ($222.00)，最低有 '2026-09-14' ($208.93)
-        #   -> cur_high > max_neighbor_high (213.94 > 222.00) 为 False；
-        #   -> cur_low < min_neighbor_low (211.16 < 208.93) 也为 False！两个 if 都不进，继续下一天！
-        # • 案例 B（真实波谷针尖 '2026-09-14'）：cur_low=208.93，
-        #   左 3 根最低 $217.20、右 3 根最低 $211.16 -> min_neighbor_low = 211.16；
-        #   -> cur_low < min_neighbor_low (208.93 < 211.16) 为 True！
-        #   -> 调 make_swing_point("L", len(swing_lows) + 1, i, cur_bar["time"], cur_low, confirmed_time)
-        #      生成编号 'L2'（紧贴 $208.93 针尖，右侧确认日 '2026-09-17'）并 append 进 swing_lows！
-        #
-        # ✍️ 温暖中文分步提示（共 5 行，删掉下方 NotImplementedError 后填入）：
-        #   1) 判断当前最高价是否严格压过所有左右邻居：
-        #      if cur_high > max_neighbor_high:
-        #   2) 缩进组装波峰点并塞入列表（💡 防坑口诀：直接写 swing_highs.append(...)，别写 swing_highs =）：
-        #          swing_highs.append(make_swing_point("H", len(swing_highs) + 1, i, cur_bar["time"], cur_high, confirmed_time))
-        #   3) 退回与第 1 个 if 对齐（💡 注意用独立 if 而不是 elif，兼容极端的长上下影宽幅日）：
-        #      if cur_low < min_neighbor_low:
-        #   4) 缩进组装波谷点并塞入列表：
-        #          swing_lows.append(make_swing_point("L", len(swing_lows) + 1, i, cur_bar["time"], cur_low, confirmed_time))
-        #   5) 退回最外层（跟 for 对齐，循环外面！），返回双列表字典：
-        #      return {"swing_highs": swing_highs, "swing_lows": swing_lows}
-        # -------------------------------------------------------------
-        raise NotImplementedError("请完成 Stage 03 · Step 3.1：补全 structure_detector.py 中的 detect_swing_points()（共 5 行）")
+    raise NotImplementedError("Stage 03 · Step 3.1 盲写挑战：请只看签名与测试，从零实现 detect_swing_points() 完整函数")
 
 
 # =====================================================================
@@ -106,6 +72,7 @@ def detect_price_gaps(
     min_gap_pct: float = 1.2,
 ) -> list[dict[str, Any]]:
     """扫描相邻两根 K 线上下影线完全不重叠的真实价格缺口带 (GAP_01, GAP_02...) 并检测后续是否回补."""
+    # 为什么这么写：用全影线不重叠 (cur_low > prev_high) 而非仅比较 open/prev_close，才能真正标出画布上未被回踩封死的真空缺口带。
     if len(bars) < 2:
         return []
 
@@ -172,6 +139,7 @@ def calc_measured_move_levels(
     anchor_end_price: float,
 ) -> dict[str, float]:
     """根据等距测算起点 (0%) 与一倍目标终点 (100%)，精确计算 0% / 50% / 100% MM 三档水平位."""
+    # 为什么这么写：把等距目标算术独立成无副作用纯函数，供 build_structure_caliper 与 canvas_tools 共同复用，保证前后端刻度完全一致。
     start_p = float(anchor_start_price)
     end_p = float(anchor_end_price)
     span = end_p - start_p
@@ -194,6 +162,7 @@ def build_structure_caliper(
     right_span: int = 3,
 ) -> dict[str, Any]:
     """在最近 lookback 根 K 线窗口内提取波峰波谷、震荡箱体、缺口带、突破柱与 MM 目标尺供 Agent 2.0 选用."""
+    # 为什么这么写：把原始 OHLCV 压缩成带编号的结构化几何卡尺 JSON（并建立 anchors_by_id 索引），既大幅压缩 Token 又彻底锁死大模型坐标基准。
     if not bars:
         return {
             "symbol": symbol,
@@ -359,6 +328,7 @@ def line_price_at_index(
     target_idx: int,
 ) -> float:
     """直线方程 y = price1 + slope * (target_idx - idx1)：计算任意第 target_idx 根 K 线处的趋势线理论价格."""
+    # 为什么这么写：K 线画布横轴按交易日槽位下标等距排布（跳过周末休市），斜率必须对 bar_index 求值而不是自然日天数，否则跨周末会算歪。
     if idx2 == idx1:
         return round(float(price2), 2)
     slope = (float(price2) - float(price1)) / (idx2 - idx1)
@@ -372,7 +342,8 @@ def build_divergence_report(
     ai_val: float,
     user_val: float,
 ) -> dict[str, Any]:
-    """将首次出现破位结论分歧的 K 线打包成前端可直接跳转高亮的报告字典（已写好，直接调用即可）."""
+    """将首次出现破位结论分歧的 K 线打包成前端可直接跳转高亮的报告字典（已写好，盲写时可直接调用）."""
+    # 为什么这么写：统一收口双态破位判定与人话结论文案，避免分歧查找函数既算数学又拼长段中文提示，保持单一职责。
     ai_broken = close_price < ai_val
     user_broken = close_price < user_val
     if ai_broken and not user_broken:
@@ -406,51 +377,15 @@ def find_trendline_divergence(
     """遍历 K 线收盘价，找出 AI 原趋势线与用户手调灰虚线首次产生『跌破 vs 未跌破』分歧的那根 K 线.
 
     🔗 全链路位置：
-      • 谁触发我：你在左图把 AI 蓝支撑线的第二个圆点锚点拖到隔壁长下影线松手时 -> POST /api/canvas/fork-trendline 调用我；
-      • 上游传什么进来：当前 K 线序列 bars、AI 原始蓝线坐标 ai_line、你刚拖出的灰色虚线坐标 user_line；
-      • 我的返回值交给谁：一旦算出首次分歧日，返回给前端在左图标出『⚡ 分歧日』并在右侧生成『🎯 定位分歧 K 线』按钮（0 Token）。
+      左图拖拽 AI 蓝支撑线锚点松手 -> POST /api/canvas/fork-trendline 调用我 -> 输出首次分歧 K 线供前端标红与一键跳转（0 Token）。
+
+    📋 函数契约（只看签名与测试，从零独立实现整个函数）：
+      - 输入：升序 K 线 bars，ai_line / user_line（各含 "p1": {"time", "price"}, "p2": {"time", "price"}）；
+      - 输出：找到首次分歧时调用 build_divergence_report(...) 返回报告字典；若无分歧或边界缺失则返回 None。
+
+    🧭 挖空四选三自检清单（写前先在白纸设计好）：
+      1. [边界与降级] bars 为空，或两条线的任意端点日期不在 bars 中时如何安全返回 None？
+      2. [数据结构] 如何把 bars 的日期映射成下标，避免每次找 p1/p2 都 O(N) 扫全表？
+      3. [扫描区间与契约] 应当从哪一根 K 线下标开始向右扫描？为什么用 (close < ai_val) != (close < user_val) 同时覆盖“AI破用户未破”与“用户破AI未破”？
     """
-    if not bars:
-        return None
-
-    time_to_idx = {str(b["time"]): idx for idx, b in enumerate(bars)}
-    ai_p1, ai_p2 = ai_line["p1"], ai_line["p2"]
-    u_p1, u_p2 = user_line["p1"], user_line["p2"]
-
-    if (
-        ai_p1["time"] not in time_to_idx
-        or ai_p2["time"] not in time_to_idx
-        or u_p1["time"] not in time_to_idx
-        or u_p2["time"] not in time_to_idx
-    ):
-        return None
-
-    ai_i1, ai_i2 = time_to_idx[ai_p1["time"]], time_to_idx[ai_p2["time"]]
-    u_i1, u_i2 = time_to_idx[u_p1["time"]], time_to_idx[u_p2["time"]]
-    ai_price1, ai_price2 = float(ai_p1["price"]), float(ai_p2["price"])
-    u_price1, u_price2 = float(u_p1["price"]), float(u_p2["price"])
-
-    scan_start = max(0, min(ai_i2, u_i2))
-
-    # -----------------------------------------------------------------
-    # 🌱 Stage 03 · Step 3.3 温柔填空（约 6 行：沿 K 线逐日对照两条线的理论支撑价！）
-    #
-    # 🎬 两条真数据慢动作回放（AI 蓝线 09-14 $208.93 → 10-23 $210.18 vs 你拖的灰虚线 09-14 $208.93 → 10-30 $200.92）：
-    # • '2026-10-29'：收盘 $213.66，AI 蓝线理论价 $210.36，用户灰虚线理论价 $201.17；
-    #   -> (213.66 < 210.36) 为 False，(213.66 < 201.17) 也为 False -> 两者一致（都没跌破），继续下一天！
-    # • '2026-10-30'：收盘 $204.64，AI 蓝线理论价 $210.40，用户灰虚线理论价 $200.92；
-    #   -> (204.64 < 210.40) 为 True（跌破 AI 陡线！），而 (204.64 < 200.92) 为 False（守住你的灰虚线！）
-    #   -> True != False 成立！当场调用 build_divergence_report(bars[i], i, close_price, ai_val, user_val) 并 return！
-    #
-    # ✍️ 温暖中文分步提示（删掉下方 NotImplementedError 后填入）：
-    #   1) for i in range(scan_start, len(bars)):
-    #   2)     close_price = float(bars[i]["close"])
-    #   3)     ai_val = line_price_at_index(ai_i1, ai_price1, ai_i2, ai_price2, i)
-    #   4)     user_val = line_price_at_index(u_i1, u_price1, u_i2, u_price2, i)
-    #   5)     if (close_price < ai_val) != (close_price < user_val):
-    #   6)         return build_divergence_report(bars[i], i, close_price, ai_val, user_val)
-    #   7) 循环外面顶格保留：return None
-    # -----------------------------------------------------------------
-    raise NotImplementedError("请完成 Stage 03 · Step 3.3：补全 structure_detector.py 中的 find_trendline_divergence() 分歧日计算（约 6 行）")
-
-    return None
+    raise NotImplementedError("Stage 03 · Step 3.3 盲写挑战：请只看签名与测试，从零实现 find_trendline_divergence() 完整函数")

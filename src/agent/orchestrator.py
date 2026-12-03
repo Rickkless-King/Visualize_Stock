@@ -55,6 +55,7 @@ CORE_AGENT2_GUARDRAILS = """你是 Visualize_Stock 右侧的投研结构协同�
 
 def is_structure_replay_intent(user_query: str) -> bool:
     """判断用户提问是否触发 Agent 2.0『边说边画价格行为结构复盘』技能."""
+    # 为什么这么写：先用零延迟关键词分流日常追问与结构画图请求，避免普通问答误挂载画图剧本与工具链。
     q = (user_query or "").strip().lower()
     if not q:
         return False
@@ -63,6 +64,7 @@ def is_structure_replay_intent(user_query: str) -> bool:
 
 def load_progressive_skill_prompt(user_query: str) -> tuple[str, str]:
     """三级渐进式披露：固定前缀门神 + 按需挂载 price_action_replay.md 微剧本."""
+    # 为什么这么写：把固定护栏置顶吃满前缀 Prompt Cache，只在识别到画图意图时按需拼接微剧本，防止无关场景 Token 膨胀。
     if not is_structure_replay_intent(user_query):
         return CORE_AGENT2_GUARDRAILS, "core_only"
 
@@ -85,6 +87,7 @@ def handle_single_tool_call(
     emitted_actions: list[dict[str, Any]],
 ) -> str:
     """解析单条 tool_call 的 JSON 参数，交由 Python 几何工具执行，并记录画布动作与轨迹（已写好供直接调用）."""
+    # 为什么这么写：隔离 LLM 返回畸形 JSON 参数的解析防御、轨迹审计与画布指令收集，让多轮 ReAct 主循环保持干净易读。
     fn_block = tool_call.get("function") or {}
     fn_name = str(fn_block.get("name") or "")
     raw_args = fn_block.get("arguments") or "{}"
@@ -113,7 +116,7 @@ def handle_single_tool_call(
 
 
 # =====================================================================
-# Step 3.2 核心关卡：多轮 ReAct 工具调用闭环 —— run_react_tool_loop
+# Step 3.2b 核心关卡（【红区全函数盲写】）：run_react_tool_loop
 # =====================================================================
 def run_react_tool_loop(
     messages: list[dict[str, Any]],
@@ -127,40 +130,21 @@ def run_react_tool_loop(
     """标准 ReAct (Reason -> Act -> Observe -> Loop) 多轮循环：将本轮工具执行结果塞回下一轮 messages.
 
     🔗 全链路位置：
-      • 谁触发我：你在右侧点击『把英伟达近三个月走势分三步边讲边画给我』 -> POST /api/agent/chat-stream -> stream_price_action_replay() 调用我；
-      • 上游传什么进来：初始系统/用户 messages、CANVAS_TOOLS_SCHEMA 工具说明书、以及真实大模型或本地模拟调用器 llm_caller；
-      • 我的返回值交给谁：每一轮把模型要调的画笔塞给 Python 执行，再把结果以 role="tool" 塞回 messages 让模型继续下一轮，直到模型不再调工具、输出最终复盘正文！
+      右侧发起结构复盘 -> stream_price_action_replay() 调用我 -> 驱动模型与 Python 卡尺/5把画笔多轮交互，直到输出最终解读。
+
+    📋 函数契约（只看签名与测试，从零独立实现整个循环）：
+      - 每轮调用 llm_caller(messages, tools_schema) 获取 assistant_msg；
+      - 若 assistant_msg 不含 tool_calls，说明模型准备好总结，直接返回其文本 content；
+      - 若含 tool_calls：先把 assistant_msg 追加进 messages，再逐条调 handle_single_tool_call(...) 拿到 obs_json，
+        按 OpenAI 规范追加 {"role": "tool", "tool_call_id": ..., "name": ..., "content": obs_json} 喂给下一轮；
+      - 最多运行 max_rounds 轮（防死循环与 Token 失控），超限则返回兜底文本。
+
+    🧭 挖空四选三自检清单：
+      1. [边界与防失控] 为什么必须限制 max_rounds？若满 max_rounds 仍未结束怎么安全返回？
+      2. [接口契约] 为什么塞回 role="tool" 前必须先把包含 tool_calls 的 assistant_msg 放进 messages？tool_call_id 漏传会怎样？
+      3. [容错处理] assistant_msg.get("tool_calls") 或 content 为 None 时如何避免报错？
     """
-    for round_idx in range(1, max_rounds + 1):
-        assistant_msg = llm_caller(messages, tools_schema)
-        tool_calls = assistant_msg.get("tool_calls") or []
-
-        # -------------------------------------------------------------
-        # 🌱 Stage 03 · Step 3.2 温柔填空（约 6 行，亲手写出你在 Stage 02 问出的真正多轮 ReAct 闭环！）
-        #
-        # 🎬 真数据多轮慢动作回放：
-        # • 第 1 轮 (round_idx=1)：大模型看到工具说明书，返回 tool_calls=[inspect_structure_caliper]
-        #   -> tool_calls 非空！先 messages.append(assistant_msg) 留档模型“想调工具的指令”；
-        #   -> 再遍历 tool_calls，调 handle_single_tool_call(...) 拿到卡尺 JSON 字符串 obs_json，
-        #      以 {"role": "tool", "tool_call_id": tc["id"], "name": tc["function"]["name"], "content": obs_json} 塞回 messages！
-        # • 第 2 轮 (round_idx=2)：模型在 messages 里看到了真实拐点卡尺，于是返回 tool_calls=[5把画笔] -> 同理执行并塞回 messages；
-        # • 第 3 轮 (round_idx=3)：画笔全部画完，模型返回 tool_calls=[] 且 content="### Step 1 ..." -> 命中 if not tool_calls，当场 return 正文结束循环！
-        #
-        # ✍️ 温暖中文分步提示（删掉下方 NotImplementedError 后填入）：
-        #   1) 如果本轮模型没再要求调用任何工具，说明它已准备好最终文字总结：
-        #      if not tool_calls:
-        #          return str(assistant_msg.get("content") or "")
-        #   2) 否则，先把本轮模型的 tool_calls 发言追加进历史上下文 messages：
-        #      messages.append(assistant_msg)
-        #   3) 再逐个执行它点的工具，把每个执行结果以 role="tool" 塞回 messages 喂给下一轮：
-        #      for tc in tool_calls:
-        #          obs_json = handle_single_tool_call(tc, round_idx, tool_dispatcher, trace_steps, emitted_actions)
-        #          messages.append({"role": "tool", "tool_call_id": tc["id"], "name": tc["function"]["name"], "content": obs_json})
-        #   4) 循环外最后兜底保持：return str(messages[-1].get("content") or "")
-        # -------------------------------------------------------------
-        raise NotImplementedError("请完成 Stage 03 · Step 3.2：补全 orchestrator.py 中的 run_react_tool_loop() 多轮工具闭环（约 6 行）")
-
-    return str(messages[-1].get("content") or "")
+    raise NotImplementedError("Stage 03 · Step 3.2 盲写挑战：请只看签名与测试，从零实现 run_react_tool_loop() 多轮 ReAct 闭环")
 
 
 def call_openai_compatible_with_tools(
