@@ -48,3 +48,4 @@ data/*
 .claude/
 .DS_Store
 Thumbs.db
+/Codex制作可浏览网页Markdown.md
