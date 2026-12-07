@@ -17,6 +17,7 @@ from providers.quote_hub import get_hub
 from providers.us_equity import (
     NY_TZ,
     fetch_daily_bars,
+    fetch_us_extended_quote,
     fetch_us_intraday_and_quote,
     get_asset_profile,
     get_live_session_status,
@@ -32,6 +33,12 @@ _DAILY_CACHE: dict[str, tuple[float, list[dict[str, Any]], str, bool]] = {}
 _LIVE_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 
 DAILY_TTL_SECONDS = 300.0
+# 兜底同步取价的并发闸门：Cloud Run 上实例空闲时 CPU 被节流，枢纽线程可能拿不到时间片，
+# 此时若放任每个请求都同步打上游，会把 ASGI 线程池占满，导致连纯内存接口都要排队几十秒。
+# 只允许少量请求走同步兜底，拿不到许可就直接返回骨架（价格稍后由枢纽推送校正）。
+_HUB_FALLBACK_SLOTS = threading.Semaphore(3)
+HUB_FALLBACK_TIMEOUT = 1.5
+
 LIVE_TTL_SECONDS = 2.0
 # 只要手里有缓存就先返回、后台再刷新：绝不让接口同步阻塞等待上游。
 # 之前 6 秒窗口一旦过期（例如切走浏览器标签、轮询暂停），下一次请求会同步打上游，
@@ -105,17 +112,43 @@ def _fetch_optional_iex_quote(ticker: str) -> dict[str, Any] | None:
     return None
 
 
+_BUCKET_SNAPSHOT_CACHE: dict[str, tuple[float, list[dict[str, Any]]]] = {}
+_BUCKET_SNAPSHOT_TTL = 300.0
+_BUCKET_MISS: set[str] = set()
+_BUCKET_SNAPSHOT_MISS_AT: dict[str, float] = {}
+
+
 def _read_market_bucket(norm_sym: str) -> list[dict[str, Any]] | None:
+    """读取 GCS 行情快照（带 5 分钟内存缓存）.
+
+    桶由 Cloud Scheduler 每天 06:00 刷新一次，每次请求都重新下载整份 JSON 纯属浪费，
+    在 Cloud Run 上这部分能占到单次请求耗时的三分之一。
+    """
     bucket_name = os.getenv("MARKET_BUCKET")
     if not bucket_name:
         return None
+    now = time.monotonic()
+    hit = _BUCKET_SNAPSHOT_CACHE.get(norm_sym)
+    if hit and (now - hit[0]) < _BUCKET_SNAPSHOT_TTL:
+        return list(hit[1])
+    if norm_sym in _BUCKET_MISS and (now - _BUCKET_SNAPSHOT_MISS_AT.get(norm_sym, 0.0)) < _BUCKET_SNAPSHOT_TTL:
+        return None
+
     from google.api_core.exceptions import NotFound
     from storage.market_cloud import read_snapshot
 
     try:
-        return read_snapshot(bucket_name, norm_sym)
+        bars = read_snapshot(bucket_name, norm_sym)
     except (ValueError, NotFound):
+        _BUCKET_MISS.add(norm_sym)
+        _BUCKET_SNAPSHOT_MISS_AT[norm_sym] = now
         return None
+    if bars:
+        if len(_BUCKET_SNAPSHOT_CACHE) > 256:
+            _BUCKET_SNAPSHOT_CACHE.clear()
+        _BUCKET_SNAPSHOT_CACHE[norm_sym] = (now, bars)
+        _BUCKET_MISS.discard(norm_sym)
+    return bars
 
 
 def _split_closed_and_active_day(
@@ -380,18 +413,61 @@ def get_live_session_payload(
         if cached and (now - cached[0]) < LIVE_SWR_SECONDS:
             us_swr = dict(cached[1])
             us_bg = (now - cached[0]) >= LIVE_TTL_SECONDS
+    def _overlay_hub(state: dict[str, Any]) -> dict[str, Any]:
+        """用实时价覆盖价格字段，杜绝「夜盘交易中却显示上周五收盘价」.
+
+        优先读常驻枢纽（纯内存，微秒级）；多实例部署下新实例的枢纽可能还没
+        轮到这一只，此时同步取一次单标的报价（2 秒缓存），宁可慢一点也不能给错价。
+        """
+        price = 0.0
+        src = ""
+        ptime = None
+        night_price = night_time = None
+        try:
+            hub = get_hub().peek(norm_sym)
+        except Exception:
+            hub = None
+        if hub and hub.get("price"):
+            price = float(hub["price"])
+            src = hub.get("price_source") or "quote_hub"
+            ptime = hub.get("price_time")
+            night_price, night_time = hub.get("night_price"), hub.get("night_time")
+        else:
+            if _HUB_FALLBACK_SLOTS.acquire(blocking=False):
+                try:
+                    q = fetch_us_extended_quote(ticker, timeout=HUB_FALLBACK_TIMEOUT)
+                    price = float(q.get("last_price") or 0.0)
+                    src = q.get("source") or "cnbc_extended"
+                    night_price = q.get("extended_last") or (price if q.get("extended_type") else None)
+                    night_time = q.get("extended_time")
+                except Exception:
+                    price, src = 0.0, ""
+                finally:
+                    _HUB_FALLBACK_SLOTS.release()
+        if price <= 0:
+            return state
+        state["last_price"] = round(price, 2)
+        state["source"] = src
+        state["price_time"] = ptime
+        state["night_price"] = night_price
+        state["night_time"] = night_time
+        if anchor_close > 0:
+            state["prev_close"] = round(anchor_close, 2)
+            state["change_pct"] = round((price - anchor_close) / anchor_close * 100, 2)
+        return state
+
     if us_swr is not None:
         if us_bg:
             _trigger_bg_live_refresh(norm_sym, ticker, closed_bars, anchor_close)
         merged = {**payload, **us_swr}
         merged["anchor_time"] = anchor_time
         merged["anchor_close"] = anchor_close
-        return merged
+        return _overlay_hub(merged)
 
     # 冷启动（该标的首次被请求）不再同步打上游：先返回只含收盘锚点的骨架，
-    # 由后台任务补齐实时价与分时。否则首次切到新标的会白等 1.5–2 秒。
+    # 由后台任务补齐分时序列；但价格本身必须立刻用枢纽快照覆盖，否则夜盘会显示收盘价。
     _trigger_bg_live_refresh(norm_sym, ticker, closed_bars, anchor_close)
-    return payload
+    return _overlay_hub(payload)
 
 
 def get_chart_feed(
