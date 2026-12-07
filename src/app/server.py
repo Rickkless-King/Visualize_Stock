@@ -54,6 +54,7 @@ from providers.market_feed import (
     load_authoritative_daily_bars,
     should_use_live_feed,
 )
+from providers.quote_hub import get_hub
 from providers.us_equity import (
     fetch_daily_bars,
     get_asset_profile,
@@ -222,6 +223,19 @@ def create_app(
     app = FastAPI(title="Visualize_Stock Desk 2.0 API", version="2.0.0")
     install_public_guard(app)
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+    @app.get("/api/market/ticks")
+    def api_market_ticks(symbols: str = Query(default="", description="逗号分隔标的，留空返回整个观察池")) -> dict[str, Any]:
+        """纯内存报价快照：不触发任何上游请求，微秒级返回，供高频轮询使用."""
+        hub = get_hub()
+        raw = [s.strip() for s in symbols.split(",") if s.strip()]
+        if raw:
+            tickers = [s.upper().removeprefix("US:").strip() for s in raw]
+            hub.ensure(t for t in tickers if not t.startswith("OKX"))
+            data = hub.peek_many(tickers)
+        else:
+            data = hub.peek_many(hub._symbols())  # noqa: SLF001 - 枢纽内部池仅供诊断
+        return {"ticks": data, "stats": hub.stats()}
 
     @app.get("/", include_in_schema=False)
     def serve_index() -> FileResponse:
