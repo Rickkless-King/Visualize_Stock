@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 import json
+import os
 import threading
 import time
 from typing import Any, Iterable
@@ -52,14 +53,21 @@ class QuoteHub:
         self,
         symbols: Iterable[str] = WATCHLIST,
         *,
-        min_interval: float = 1.0,
+        min_interval: float | None = None,
         timeout: float = 8.0,
+        max_inflight: int | None = None,
     ) -> None:
         self._lock = threading.RLock()
         self._snapshot: dict[str, dict[str, Any]] = {}
         self._dynamic: set[str] = set()
         self._base: list[str] = [s.upper() for s in symbols]
-        self._min_interval = min_interval
+        # 环境变量可在 Cloud Run 上直接调参，不必重新构建镜像：
+        #   QUOTE_HUB_MIN_INTERVAL  两次提交之间的最短间隔（秒）
+        #   QUOTE_HUB_INFLIGHT      同时保持在飞的上游请求数
+        env_interval = os.getenv("QUOTE_HUB_MIN_INTERVAL", "").strip()
+        env_inflight = os.getenv("QUOTE_HUB_INFLIGHT", "").strip()
+        self._min_interval = float(env_interval) if env_interval else (min_interval if min_interval is not None else 0.32)
+        self._max_inflight = int(env_inflight) if env_inflight else (max_inflight or 3)
         self._timeout = timeout
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -122,6 +130,7 @@ class QuoteHub:
                 "last_latency_s": round(self._last_latency, 3),
                 "last_symbol_count": self._last_symbol_count,
                 "min_interval_s": self._min_interval,
+                "max_inflight": self._max_inflight,
             }
 
     def ensure(self, tickers: Iterable[str]) -> None:
@@ -153,8 +162,8 @@ class QuoteHub:
         串行轮询的周期下限 = 上游往返延迟（实测 1.0–1.8 秒），这是物理约束；
         让请求重叠后，快照刷新间隔被压缩到「延迟 / 并发度」，实测可到 0.5 秒级。
         """
-        spacing = 0.32
-        max_inflight = 3
+        spacing = self._min_interval
+        max_inflight = self._max_inflight
         backoff = 0.0
         with ThreadPoolExecutor(max_workers=max_inflight + 1, thread_name_prefix="quote-hub") as pool:
             pending: dict[Any, float] = {}
