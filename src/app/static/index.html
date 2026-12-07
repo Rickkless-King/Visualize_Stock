@@ -242,7 +242,7 @@
       symbol: 'US:NVDA', symbolMeta: {}, assetProfile: {}, tf: '1D',
       bars: [], pins: [], liveSession: {}, futureHorizon: { events: [], future_dates: [], source_mode: '' },
       dataSource: 'sqlite_cache', isOfflineFallback: false,
-      customVisibleCats: null, chartStyle: 'line_only', chartStyleExplicit: false, maPeriods: [10, 20],
+      customVisibleCats: null, chartStyle: 'candle_live', chartStyleExplicit: false, maPeriods: [10, 20],
       showAiLayer: true, compareSymbols: [], compareOverlays: null,
       layoutMode: '1x1', panes: [], activePaneIdx: 0, paneDataCache: {}, gridHoverTime: null,
       riskPlan: { enabled: false, entry: 0, stop: 0, target: 0, eval: null }, riskDragState: null, pendingDeltas: [],
@@ -558,7 +558,7 @@
       const st = sheet.state || {};
       state.customVisibleCats = st.customVisibleCats ?? null;
       state.chartStyleExplicit = Boolean(st.chartStyleExplicit);
-      state.chartStyle = state.chartStyleExplicit ? (st.chartStyle || 'line_only') : 'line_only';
+      state.chartStyle = state.chartStyleExplicit ? (st.chartStyle || 'candle_live') : 'candle_live';
       state.maPeriods = Array.isArray(st.maPeriods) ? st.maPeriods.map(Number).filter(Boolean) : [10, 20];
       state.compareSymbols = Array.isArray(st.compareSymbols) ? st.compareSymbols : [];
       state.layoutMode = st.layoutMode || '1x1'; state.panes = Array.isArray(st.panes) ? st.panes : [];
