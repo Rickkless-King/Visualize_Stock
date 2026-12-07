@@ -634,7 +634,8 @@ def fetch_us_intraday_and_quote(ticker: str, timeout: float = 6.0) -> dict[str, 
         "session_now": session_now,
         "extended_type": extended.get("extended_type", ""),
         "extended_time": extended.get("extended_time", ""),
-        "intraday_points": intraday_points[-120:],
+        # 200 根可覆盖 04:00–20:00 全天（约 192 根 5 分钟），分时视图需要完整一天
+        "intraday_points": intraday_points[-200:],
         "source": source,
         "updated_at": datetime.now(NY_TZ).strftime("%H:%M:%S ET"),
     }
