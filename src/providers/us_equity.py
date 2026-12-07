@@ -464,6 +464,45 @@ def fetch_us_extended_quote(ticker: str, timeout: float = 5.0) -> dict[str, Any]
     return result
 
 
+_YAHOO_FULLDAY_CACHE: dict[str, tuple[float, float]] = {}
+_YAHOO_FULLDAY_TTL = 3.0
+_YAHOO_FULLDAY_URL = "https://query1.finance.yahoo.com/v8/finance/chart/{ticker}?interval=1d&range=1d"
+
+
+def fetch_yahoo_fullday(ticker: str, timeout: float = 4.0) -> float | None:
+    """取 Yahoo 的 meta.fulldayPrice —— 即网页上标为 Overnight 的那个数.
+
+    为什么主用它：Yahoo 这个字段是「含夜盘的当日最新成交价」，与移动端券商
+    （USmart 等）显示的口径一致；而 regularMarketPrice 永远停在 16:00 收盘，
+    postMarketPrice 停在 20:00 前后，都当不了夜盘现价。
+
+    代价：这是一个按标的的单请求（约 1.3KB），没有批量接口，
+    所以只给当前活跃标的用，全池广度仍由 CNBC 批量快照兜着。
+    """
+    clean_tk = ticker.upper().removeprefix("US:").strip()
+    now = time.monotonic()
+    hit = _YAHOO_FULLDAY_CACHE.get(clean_tk)
+    if hit and (now - hit[0]) < _YAHOO_FULLDAY_TTL:
+        return hit[1]
+    try:
+        req = urllib.request.Request(
+            _YAHOO_FULLDAY_URL.format(ticker=clean_tk),
+            headers={"User-Agent": "Mozilla/5.0 (VisualizeStock/2.0)"},
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+        meta = ((payload.get("chart") or {}).get("result") or [{}])[0].get("meta") or {}
+        price = _to_price(meta.get("fulldayPrice"))
+        if price and price > 0:
+            if len(_YAHOO_FULLDAY_CACHE) > 256:
+                _YAHOO_FULLDAY_CACHE.clear()
+            _YAHOO_FULLDAY_CACHE[clean_tk] = (time.monotonic(), float(price))
+            return float(price)
+    except Exception:
+        pass
+    return hit[1] if hit else None
+
+
 def _refresh_ext_quote_bg(ticker: str) -> None:
     """后台刷新在途报价，失败静默（下次请求继续用旧值）."""
     try:
@@ -484,6 +523,7 @@ def fetch_us_intraday_and_quote(ticker: str, timeout: float = 6.0) -> dict[str, 
         cached = snap[1]
         intraday_points = [dict(p) for p in cached["points"]]
         regular_price = cached["regular_price"]
+        fullday_price = cached.get("fullday_price")
         prev_close = cached["prev_close"]
     else:
         url = f"https://query1.finance.yahoo.com/v8/finance/chart/{clean_tk}?interval=5m&range=1d&includePrePost=true"
@@ -509,6 +549,9 @@ def fetch_us_intraday_and_quote(ticker: str, timeout: float = 6.0) -> dict[str, 
                 }
             )
         regular_price = meta.get("regularMarketPrice")
+        # Yahoo 把「含夜盘的当日最新价」放在 meta.fulldayPrice（网页上叫 Overnight），
+        # regularMarketPrice 永远停在 16:00 收盘，不能拿来当现价用。
+        fullday_price = meta.get("fulldayPrice")
         prev_close = float(
             meta.get("chartPreviousClose")
             or meta.get("previousClose")
@@ -521,6 +564,7 @@ def fetch_us_intraday_and_quote(ticker: str, timeout: float = 6.0) -> dict[str, 
             {
                 "points": [dict(p) for p in intraday_points],
                 "regular_price": regular_price,
+                "fullday_price": fullday_price,
                 "prev_close": prev_close,
             },
         )
@@ -543,14 +587,24 @@ def fetch_us_intraday_and_quote(ticker: str, timeout: float = 6.0) -> dict[str, 
         except Exception:
             extended = {}
 
+    # 夜盘 / 盘前盘后：Yahoo fulldayPrice 与移动端券商口径一致，优先采用。
+    yahoo_fullday = None
+    if session_now != "regular":
+        yahoo_fullday = fetch_yahoo_fullday(clean_tk)
+
     ext_last = extended.get("extended_last") if extended.get("extended_type") else None
     reg_last = extended.get("regular_last")
     if session_now == "regular":
         live_price = reg_last or extended.get("last_price") or regular_price
         source = "cnbc_regular" if reg_last else "yahoo_v8_live"
     else:
-        live_price = ext_last or reg_last or regular_price
-        source = extended.get("source") or "yahoo_v8_live"
+        # 扩展时段：CNBC 在途价优先；取不到时用 Yahoo 的 fulldayPrice（含夜盘），
+        # 最后才退回常规收盘价，避免「夜盘交易中却显示 16:00 收盘」。
+        live_price = yahoo_fullday or ext_last or fullday_price or reg_last or regular_price
+        if yahoo_fullday:
+            source = "yahoo_fullday"
+        else:
+            source = extended.get("source") or ("yahoo_fullday" if fullday_price else "yahoo_v8_live")
 
     last_val = round(float(live_price), 2) if live_price else 0.0
     # 上一轮追加的临时在途点先摘掉，保证序列不无限膨胀、也不残留过期报价。
