@@ -16,6 +16,7 @@ import json
 import os
 from pathlib import Path
 import threading
+import time
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query, Request
@@ -253,6 +254,20 @@ def create_app(
             for p in (data.get("intraday_points") or [])
             if p.get("ts") and p.get("price")
         ]
+        # 合并自记录的分钟级夜盘数据：Yahoo 5 分钟序列只到 20:00，
+        # 21:00–04:00 这一段只能靠枢纽自己记下来的价格。
+        try:
+            from storage.tick_store import load_series
+
+            recorded = load_series(norm_sym, since=int(time.time()) - 2 * 86400)
+            if recorded:
+                merged = {int(q["ts"]): float(q["price"]) for q in points}
+                for q in recorded:
+                    merged.setdefault(int(q["ts"]), float(q["price"]))
+                points = [{"ts": ts, "price": merged[ts]} for ts in sorted(merged)]
+        except Exception:
+            pass
+
         return {
             "symbol": norm_sym,
             "points": points,
@@ -262,6 +277,13 @@ def create_app(
             "source": data.get("source"),
             "updated_at": data.get("updated_at"),
         }
+
+    @app.get("/api/market/tick-stats")
+    def api_tick_stats() -> dict[str, Any]:
+        """自记录夜盘数据的落库情况（行数、覆盖标的、时间跨度）."""
+        from storage.tick_store import stats as tick_stats
+
+        return tick_stats()
 
     @app.get("/api/market/stream")
     async def api_market_stream(request: Request, symbols: str = Query(default="")) -> StreamingResponse:
