@@ -401,3 +401,22 @@ table.audit-tbl th { color: var(--text-muted); font-weight: 600; }
 @media (prefers-reduced-motion: reduce) {
   * { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; }
 }
+
+/* ---------- 截图附件：缩略图 + 悬停大图预览 ---------- */
+.attach-chip.has-thumb { padding-left: 3px; gap: 6px; }
+.attach-thumb {
+  width: 22px; height: 22px; object-fit: cover; border-radius: 3px; display: block;
+  border: 1px solid var(--border-subtle);
+}
+.msg-attach-strip { display: flex; flex-wrap: wrap; gap: 6px; padding: 4px 0 2px; }
+.msg-attach-thumb {
+  width: 104px; height: 104px; object-fit: cover; border-radius: 6px; cursor: zoom-in;
+  border: 1px solid var(--border-subtle); background: var(--bg-elevated);
+}
+.attach-preview {
+  position: fixed; z-index: 9999; top: 6vh; left: 50%; transform: translateX(-50%);
+  max-width: 84vw; max-height: 84vh; padding: 6px; pointer-events: none;
+  background: var(--bg-surface); border: 1px solid var(--border-subtle);
+  border-radius: 10px; box-shadow: 0 18px 48px rgba(0, 0, 0, 0.45);
+}
+.attach-preview img { display: block; max-width: 80vw; max-height: 78vh; border-radius: 6px; }
