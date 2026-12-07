@@ -54,7 +54,44 @@ def publish(name: str, symbol: str) -> None:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("bucket")
-    parser.add_argument("symbols", nargs="+")
+    parser.add_argument("symbols", nargs="*")
+    parser.add_argument(
+        "--watchlist",
+        action="store_true",
+        help="发布 providers.quote_hub.WATCHLIST 全量（与 App 报价枢纽共用同一份清单，避免漂移）",
+    )
+    parser.add_argument(
+        "--include-crypto",
+        action="store_true",
+        help="额外发布 OKX 现货对（保留原有的加密行情快照）",
+    )
     args = parser.parse_args()
-    for sym in args.symbols:
-        publish(args.bucket, sym)
+
+    targets: list[str] = list(args.symbols)
+    if args.watchlist or not targets:
+        from providers.quote_hub import WATCHLIST
+
+        targets += [f"US:{t}" for t in WATCHLIST]
+    if args.include_crypto:
+        from providers.crypto_market import PAIRS
+
+        targets += [f"OKX:{pair}" for pair in PAIRS]
+
+    # 去重保序，避免同一标的重复上传覆盖
+    seen: set[str] = set()
+    ordered = [t for t in targets if not (t in seen or seen.add(t))]
+
+    failed: list[str] = []
+    for sym in ordered:
+        try:
+            publish(args.bucket, sym)
+        except Exception as exc:  # 单只失败不阻断整批，最后统一汇报
+            failed.append(f"{sym}: {type(exc).__name__}: {exc}")
+            print(f"FAILED {sym}: {exc}", flush=True)
+
+    print(f"\n完成 {len(ordered) - len(failed)}/{len(ordered)}")
+    if failed:
+        print("失败清单:")
+        for item in failed:
+            print("  " + item)
+        raise SystemExit(1)
