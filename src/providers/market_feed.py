@@ -32,7 +32,10 @@ _LIVE_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 
 DAILY_TTL_SECONDS = 300.0
 LIVE_TTL_SECONDS = 2.0
-LIVE_SWR_SECONDS = 6.0
+# 只要手里有缓存就先返回、后台再刷新：绝不让接口同步阻塞等待上游。
+# 之前 6 秒窗口一旦过期（例如切走浏览器标签、轮询暂停），下一次请求会同步打上游，
+# 实测 NVDA 要 1.0–1.66 秒，这就是「切标签页卡 1-2 秒」的真正来源。
+LIVE_SWR_SECONDS = 150.0
 
 
 def _get_inflight_lock(key: str) -> threading.Lock:
