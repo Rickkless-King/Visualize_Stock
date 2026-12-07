@@ -350,13 +350,9 @@ def get_live_session_payload(
             if bg_refresh:
                 _trigger_bg_live_refresh(norm_sym, ticker, closed_bars, 0.0)
             return swr_hit
-        try:
-            live_data = fetch_okx_live_session(ticker, closed_bars=closed_bars)
-            with _CACHE_LOCK:
-                _LIVE_CACHE[cache_key] = (time.monotonic(), dict(live_data))
-            return live_data
-        except Exception:
-            return base_status
+        # 与美股一致：冷启动先返回骨架，后台补齐实时价，避免切股时阻塞。
+        _trigger_bg_live_refresh(norm_sym, ticker, closed_bars, 0.0)
+        return base_status
 
     status = get_live_session_status()
     anchor_close = float(closed_bars[-1]["close"]) if closed_bars else 0.0
@@ -391,32 +387,9 @@ def get_live_session_payload(
         merged["anchor_close"] = anchor_close
         return merged
 
-    iex_quote = _fetch_optional_iex_quote(ticker)
-    try:
-        yf_live = fetch_us_intraday_and_quote(ticker)
-    except Exception:
-        yf_live = {}
-
-    if iex_quote and iex_quote.get("last_price"):
-        yf_live["last_price"] = iex_quote["last_price"]
-        yf_live["source"] = iex_quote["source"]
-        pts = yf_live.get("intraday_points") or []
-        if pts:
-            pts[-1]["price"] = iex_quote["last_price"]
-        else:
-            yf_live["intraday_points"] = [
-                {"ts": int(time.time()), "time_label": status.get("et_clock", ""), "price": iex_quote["last_price"]}
-            ]
-
-    if yf_live:
-        if yf_live.get("last_price") and anchor_close > 0:
-            # 涨跌幅基准必须是「最近一个已收盘交易日」，不能沿用 chartPreviousClose，
-            # 否则夜盘会拿「前前一日收盘」当基准，且 prev_close 与 change_pct 互相矛盾。
-            yf_live["prev_close"] = round(anchor_close, 2)
-            yf_live["change_pct"] = round((float(yf_live["last_price"]) - anchor_close) / anchor_close * 100, 2)
-        with _CACHE_LOCK:
-            _LIVE_CACHE[cache_key] = (time.monotonic(), dict(yf_live))
-        payload.update(yf_live)
+    # 冷启动（该标的首次被请求）不再同步打上游：先返回只含收盘锚点的骨架，
+    # 由后台任务补齐实时价与分时。否则首次切到新标的会白等 1.5–2 秒。
+    _trigger_bg_live_refresh(norm_sym, ticker, closed_bars, anchor_close)
     return payload
 
 
