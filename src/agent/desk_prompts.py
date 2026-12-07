@@ -51,7 +51,7 @@ def build_desk_system_prompt(
   3) 用户要求画支撑/压力/箱体/缺口/MM 目标位或“边说边画复盘” → 若需要更多周期卡尺先调 `inspect_structure_caliper`，再按 `step_index=1/2/3` 调用非破坏几何画笔；
   4) 用户让你在图上设参考入场/止损/止盈线或评估盈亏比≥2R 的风控位置 → 调用 `set_risk_plan_lines`；
   5) 用户要求清除或收起 AI 画线还原底图 → 调用 `clear_or_toggle_replay_layer`；
-  6) 用户想跨市场选股排名 / 查 SQL 湖仓指标 → 分别调用 `screen_market_universe`、`query_market_lake`（湖仓可用只读表 `daily_bars(symbol, time, open, high, low, close, volume)`、`symbols_meta(symbol, name_zh, sector, market)`）。
+  6) 用户想查 SQL 湖仓指标 → 调用 `query_market_lake`（湖仓可用只读表 `daily_bars(symbol, time, open, high, low, close, volume)`、`symbols_meta(symbol, name_zh, sector, market)`）。**注意：当前没有"全市场选股排名"工具**，该能力属于 Stage 05 红区，尚未实现，被问到时直接说明暂无此能力，不要编造选股结果。
 - **直接输出结论的场景**：若 `<canvas_state_packet>` 中已有全部所需的最近 K 线量化形态、均线、波峰波谷、对比收益及风控数据，且用户不需要修改画布布局/线条，**请勿多此一举重复调工具**，直接给出结构化专业分析！严禁以相同参数连续两次调用同一个工具。
 
 三、输出结构与收尾铁律

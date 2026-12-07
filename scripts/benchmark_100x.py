@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timedelta
-import os
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -15,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from engine.resampler import resample_bars
 from providers.quote_hub import QuoteHub
-from storage import db_pool, market_lake, snapshot_store
+from storage import db_pool, snapshot_store
 
 
 def _make_bars(n: int) -> list[dict]:
@@ -86,48 +85,6 @@ def bench_snapshot_list(tmp: Path) -> tuple[float, float, float]:
     return legacy_ms, fast_ms, legacy_ms / max(fast_ms, 1e-6)
 
 
-def _legacy_py_screen(universe: dict[str, list[dict]], limit: int = 20) -> list[dict]:
-    hits = []
-    for sym, bars in universe.items():
-        if not bars:
-            continue
-        peak = -1.0
-        max_dd = 0.0
-        for b in bars:
-            c = float(b["close"])
-            if c > peak:
-                peak = c
-            dd = ((peak - c) / peak) * 100.0 if peak > 0 else 0.0
-            if dd > max_dd:
-                max_dd = dd
-        ret = ((float(bars[-1]["close"]) - float(bars[0]["close"])) / float(bars[0]["close"])) * 100.0
-        hits.append({"symbol": sym, "ret": ret, "dd": max_dd})
-    hits.sort(key=lambda r: r["ret"], reverse=True)
-    return hits[:limit]
-
-
-def bench_duckdb_screen(tmp: Path) -> tuple[float, float, float]:
-    bars = _make_bars(500)
-    universe = {f"US:SYM{i:03d}": bars for i in range(100)}
-    metas = {s: {"symbol": s, "ticker": s.split(":")[1], "sector": "Technology", "is_xlk_holding": True} for s in universe}
-
-    os.environ["DB_DIR"] = str(tmp / "lake_env")
-    market_lake.register_symbols_meta(list(metas.values()))
-    for sym, b in universe.items():
-        market_lake.upsert_lake_daily_bars(sym, b)
-
-    t0 = time.perf_counter()
-    for _ in range(10):
-        _legacy_py_screen(universe, limit=20)
-    py_ms = (time.perf_counter() - t0) * 1000
-
-    t1 = time.perf_counter()
-    for _ in range(10):
-        market_lake.screen_lake_universe(sector="Technology", lookback_days=60, limit=20)
-    duck_ms = (time.perf_counter() - t1) * 1000
-    return py_ms, duck_ms, py_ms / max(duck_ms, 1e-6)
-
-
 def bench_resampler() -> float:
     bars = _make_bars(2500)
     t0 = time.perf_counter()
@@ -170,7 +127,6 @@ def main() -> None:
         tmp = Path(td)
         w_leg, w_fast, w_x = bench_wal_pool(tmp)
         s_leg, s_fast, s_x = bench_snapshot_list(tmp)
-        d_leg, d_fast, d_x = bench_duckdb_screen(tmp)
         r_ms = bench_resampler()
         sse_leg, sse_fast, sse_x = bench_sse_fanout()
         audit_ms = bench_pre_push()
@@ -178,10 +134,11 @@ def main() -> None:
     print("=== Visualize_Stock 100x Overhaul Benchmark ===")
     print(f"1. SQLite Pool (200 reads)     : legacy={w_leg:7.2f}ms | WAL pool={w_fast:6.2f}ms | speedup={w_x:6.1f}x")
     print(f"2. Snapshot List (40 rows x20) : legacy={s_leg:7.2f}ms | single-q={s_fast:6.2f}ms | speedup={s_x:6.1f}x")
-    print(f"3. 100-Stock Screen (x10)      : py-loop={d_leg:6.2f}ms | DuckDB  ={d_fast:6.2f}ms | speedup={d_x:6.1f}x")
-    print(f"4. Resampler 2500 bars->1W x100: total={r_ms:7.2f}ms ({r_ms/100:.3f}ms/call)")
-    print(f"5. 1,000-Client SSE Fan-out    : json-all={sse_leg:6.2f}ms | O(1)-ring={sse_fast:5.2f}ms | speedup={sse_x:6.1f}x")
-    print(f"6. Pre-Push Audit (cat-file)   : total={audit_ms:7.2f}ms")
+    print(f"3. Resampler 2500 bars->1W x100: total={r_ms:7.2f}ms ({r_ms/100:.3f}ms/call)")
+    print(f"4. 1,000-Client SSE Fan-out    : json-all={sse_leg:6.2f}ms | O(1)-ring={sse_fast:5.2f}ms | speedup={sse_x:6.1f}x")
+    print(f"5. Pre-Push Audit (cat-file)   : total={audit_ms:7.2f}ms")
+    # 为什么没有"选股"基准项：全市场选股属 Stage 05 红区，AI 实现已按红区洁净要求摘除。
+    # 历史实测（100 标的 × 10 次）：DuckDB 158ms vs 纯 Python 循环 34.4ms = 0.2x，慢 4.6 倍。
 
 
 if __name__ == "__main__":

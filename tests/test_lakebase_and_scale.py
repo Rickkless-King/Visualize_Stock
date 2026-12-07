@@ -121,8 +121,8 @@ def test_multitenant_auth_and_lakebase_apis(tmp_path, monkeypatch):
     r_login = client.post("/api/auth/login", json={"email": "alice@example.com", "password": "secret123"})
     assert r_login.status_code == 200 and r_login.json()["user"]["email"] == "alice@example.com"
 
-    scr = client.get("/api/screener/query?limit=10")
-    assert scr.status_code == 200 and "items" in scr.json()
+    # 为什么不再断言 /api/screener/query：全市场选股属于 Stage 05 红区，已按红区洁净要求摘除，
+    # 该能力等本人盲写 engine/screener.py 通关后再挂载。
     lake = client.post("/api/lake/query", json={"mode": "strategy_audit", "short_win": 5, "long_win": 20})
     assert lake.status_code == 200 and "symbols_evaluated" in lake.json()
 

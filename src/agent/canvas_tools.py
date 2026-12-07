@@ -228,24 +228,9 @@ DESK_TOOLS_SCHEMA: list[dict[str, Any]] = [
             },
         },
     },
-    {
-        "type": "function",
-        "function": {
-            "name": "screen_market_universe",
-            "description": "工作台工具（DuckDB Lake）：按板块、最小区间收益率或最大回撤从全市场 45+ 标的湖仓中快速选股对比。",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "sector": {"type": "string", "description": "板块筛选，如 'Technology' / 'Crypto' / 'Index'，可空"},
-                    "min_return_pct": {"type": "number", "description": "最小区间涨跌幅（%），可空"},
-                    "max_drawdown_pct": {"type": "number", "description": "最大允许收盘回撤（%），如 15，可空"},
-                    "lookback_days": {"type": "integer", "description": "统计回看天数，默认 30"},
-                    "limit": {"type": "integer", "description": "最多返回条数，默认 10"},
-                },
-                "required": [],
-            },
-        },
-    },
+    # 为什么这里故意没有"全市场选股"工具：Stage 05 红区 `engine/screener.py`（四路别名检索、
+    # 双口径回撤、进出差量）必须由本人从零盲写。若在此保留一个由 AI 实现的湖仓选股工具，
+    # 盲写时就有了现成参照，红区形同虚设。选股能力统一等 Stage 05 盲写通关后再挂载。
     {
         "type": "function",
         "function": {
@@ -545,23 +530,6 @@ def execute_desk_tool(
         if act == "clear":
             drawings.clear()
         return {"ok": True, "action": act}, None, {"type": "replay_layer_visibility", "action": act}
-
-    if tool_name == "screen_market_universe":
-        from storage.market_lake import screen_lake_universe
-
-        try:
-            res = screen_lake_universe(
-                sector=args.get("sector"),
-                min_return_pct=args.get("min_return_pct"),
-                max_drawdown_pct=args.get("max_drawdown_pct"),
-                lookback_days=int(args.get("lookback_days") or 30),
-                limit=int(args.get("limit") or 10),
-            )
-            hits = res.get("items") or []
-        except Exception as exc:
-            return {"ok": False, "error": str(exc)}, None, None
-        action = {"type": "screener_results", "hits": hits}
-        return {"ok": True, "count": len(hits), "elapsed_ms": res.get("elapsed_ms", 0.0), "hits": hits}, None, action
 
     if tool_name == "query_market_lake":
         from storage.market_lake import execute_readonly_semantic_sql

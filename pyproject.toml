@@ -8,6 +8,9 @@ requires-python = ">=3.12"
 [tool.pytest.ini_options]
 pythonpath = ["src"]
 testpaths = ["tests"]
+# 为什么加 contract_*.py：Stage 04–09 的盲写考卷文件名以 contract_ 开头，
+# 不登记就永远不会被收集（实测 collected 0 items），等于考卷形同虚设。
+python_files = ["test_*.py", "contract_*.py"]
 addopts = "-v"
 
 [tool.pyright]

@@ -415,102 +415,14 @@ def query_lake_symbol_bars(symbol: str) -> list[dict[str, Any]]:
     ]
 
 
-def screen_lake_universe(
-    *,
-    sector: str | None = "",
-    xlk_only: bool = False,
-    min_market_cap_b: float | None = None,
-    max_drawdown_pct: float | None = None,
-    min_return_pct: float | None = None,
-    lookback_days: int = 60,
-    limit: int = 25,
-) -> dict[str, Any]:
-    """Vectorized DuckDB cross-sectional screener across symbols_meta + daily_bars."""
-    t0 = time.perf_counter()
-    where_clauses: list[str] = []
-    params: list[Any] = []
-    sec_norm = (sector or "").strip()
-    if sec_norm:
-        where_clauses.append("LOWER(m.sector) = LOWER(?)")
-        params.append(sec_norm)
-    if xlk_only:
-        where_clauses.append("m.is_xlk_holding = TRUE")
-    if min_market_cap_b is not None:
-        where_clauses.append("m.approx_market_cap_b >= ?")
-        params.append(float(min_market_cap_b))
-    where_sql = ("WHERE " + " AND ".join(where_clauses)) if where_clauses else ""
-
-    sql = f"""
-    WITH ranked AS (
-        SELECT
-            d.symbol, d.time, d.open, d.high, d.low, d.close, d.volume,
-            ROW_NUMBER() OVER (PARTITION BY d.symbol ORDER BY d.time DESC) AS rn_desc
-        FROM daily_bars d
-    ),
-    win AS (
-        SELECT
-            symbol, time, high, low, close,
-            FIRST_VALUE(close) OVER (PARTITION BY symbol ORDER BY time ASC) AS first_close,
-            MAX(close) OVER (PARTITION BY symbol ORDER BY time ASC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS run_peak_close,
-            MAX(high) OVER (PARTITION BY symbol ORDER BY time ASC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS run_peak_high
-        FROM ranked
-        WHERE rn_desc <= ?
-    ),
-    agg AS (
-        SELECT
-            symbol,
-            COUNT(*) AS bar_count,
-            ARG_MAX(close, time) AS last_close,
-            ANY_VALUE(first_close) AS first_close,
-            ROUND(100.0 * (ARG_MAX(close, time) - ANY_VALUE(first_close)) / NULLIF(ANY_VALUE(first_close), 0), 2) AS period_return_pct,
-            ROUND(MAX(100.0 * (run_peak_close - close) / NULLIF(run_peak_close, 0)), 2) AS close_dd_pct,
-            ROUND(MAX(100.0 * (run_peak_high - low) / NULLIF(run_peak_high, 0)), 2) AS high_low_dd_pct
-        FROM win
-        GROUP BY symbol
-    )
-    SELECT
-        m.symbol, m.ticker, m.name_zh, m.name_en, m.sector, m.is_xlk_holding, m.approx_market_cap_b,
-        COALESCE(a.bar_count, 0) AS bar_count,
-        a.last_close, a.period_return_pct, a.close_dd_pct, a.high_low_dd_pct
-    FROM symbols_meta m
-    LEFT JOIN agg a ON a.symbol = m.symbol
-    {where_sql}
-    ORDER BY a.period_return_pct DESC NULLS LAST, m.approx_market_cap_b DESC NULLS LAST
-    """
-    with lake_cursor() as cur:
-        rows = cur.execute(sql, [max(5, int(lookback_days)), *params]).fetchall()
-
-    items: list[dict[str, Any]] = []
-    for r in rows:
-        c_dd = float(r[10]) if r[10] is not None else None
-        ret_val = float(r[9]) if r[9] is not None else None
-        if max_drawdown_pct is not None and c_dd is not None and c_dd > float(max_drawdown_pct):
-            continue
-        if min_return_pct is not None and (ret_val is None or ret_val < float(min_return_pct)):
-            continue
-        items.append(
-            {
-                "symbol": r[0],
-                "ticker": r[1],
-                "name_zh": r[2],
-                "name_en": r[3],
-                "sector": r[4],
-                "is_xlk_holding": bool(r[5]),
-                "approx_market_cap_b": r[6],
-                "bar_count": int(r[7]),
-                "last_close": r[8],
-                "period_return_pct": r[9],
-                "close_to_close_drawdown_pct": c_dd,
-                "high_to_low_drawdown_pct": float(r[11]) if r[11] is not None else None,
-            }
-        )
-    elapsed_ms = round((time.perf_counter() - t0) * 1000, 3)
-    return {
-        "total_matched": len(items),
-        "elapsed_ms": elapsed_ms,
-        "lookback_days": lookback_days,
-        "items": items[:limit],
-    }
+# 为什么这里曾经有一个 screen_lake_universe 而现在没有：
+# 全市场选股（板块过滤、区间收益、双口径回撤排名）属于 Stage 05 红区 `engine/screener.py`，
+# 按 CODE_OWNERSHIP 必须由本人从零盲写。此处若保留一份 AI 实现的等价 SQL，盲写时就有现成
+# 参照物，红区形同虚设，因此连同 Agent 工具与 HTTP 接口一并摘除，等 Stage 05 通关后再挂载。
+#
+# 顺带记录一个实测结论（2026-12-07，100 只标的 × 10 次）：该 SQL 版选股 DuckDB 耗时 158ms，
+# 而纯 Python 循环 34.4ms，即 **0.2x（慢 4.6 倍）**。DuckDB 在这个数据量级是负优化，
+# 真正划算要等数据量再涨两个数量级——这个取舍本身就是 Stage 05 的 L3 否决方案素材。
 
 
 def audit_strategy_across_lake(

@@ -19,7 +19,13 @@ jobs:
       - run: python -m pip install -r requirements.txt
       - run: python -m pytest -x
       - run: python scripts/pre_push_audit.py
-      - name: Check inline scripts and overlays
+      - name: Check inline scripts and ES modules
         run: |
           node scripts/check_inline_scripts.cjs
-          node --check src/app/static/stage_overlays.js
+          # 为什么这么做：ES 模块在 .js 后缀下，Node 20 的 --check 会按 CommonJS 解析而误报；
+          # 复制成 .mjs 后再检查，任意 Node 版本都能正确校验 import/export 语法。
+          tmp="$(mktemp -d)"
+          for f in src/app/static/js/*.js; do
+            cp "$f" "$tmp/$(basename "$f" .js).mjs"
+            node --check "$tmp/$(basename "$f" .js).mjs"
+          done

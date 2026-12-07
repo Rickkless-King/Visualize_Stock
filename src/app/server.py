@@ -89,7 +89,6 @@ from storage.cloud_workspace import guest_storage
 from storage.market_lake import (
     audit_strategy_across_lake,
     execute_readonly_semantic_sql,
-    screen_lake_universe,
     sync_lake_from_sqlite,
 )
 from storage.secret_vault import (
@@ -1240,27 +1239,8 @@ def create_app(
         }
 
     # ---------- Lakebase OLAP Endpoints ----------
-    @app.get("/api/screener/query")
-    def api_screener_query(
-        sector: str = Query(default=""),
-        xlk_only: bool = Query(default=False),
-        min_market_cap_b: float | None = Query(default=None),
-        max_drawdown_pct: float | None = Query(default=None),
-        min_return_pct: float | None = Query(default=None),
-        lookback_days: int = Query(default=60),
-        limit: int = Query(default=25),
-    ) -> dict[str, Any]:
-        """Lakebase OLAP：DuckDB 向量化全市场多维选股对比."""
-        sync_lake_from_sqlite(active_db)
-        return screen_lake_universe(
-            sector=sector,
-            xlk_only=xlk_only,
-            min_market_cap_b=min_market_cap_b,
-            max_drawdown_pct=max_drawdown_pct,
-            min_return_pct=min_return_pct,
-            lookback_days=lookback_days,
-            limit=limit,
-        )
+    # 为什么这里没有 /api/screener/query：全市场选股属于 Stage 05 红区（engine/screener.py），
+    # 必须由本人盲写。此处不保留 AI 实现的湖仓选股接口，避免盲写时有现成实现可抄。
 
     @app.post("/api/lake/query")
     def api_lake_query(req: LakeQueryRequest) -> dict[str, Any]:
