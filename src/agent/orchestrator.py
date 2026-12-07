@@ -267,10 +267,17 @@ def build_structured_replay_steps(
         if gaps
         else "区间内多空交替测试上下边界。"
     )
-    default_s1 = (
-        f"价格在 `{tr.get('start_time', '')}` 至 `{tr.get('end_time', '')}` 构筑宽幅震荡箱体 `TR_01`"
-        f"（下沿 `${tr.get('low_price', 0)}`，上沿 `${tr.get('high_price', 0)}`，箱体高度 `${tr.get('height', 0)}`）。{gap_clause}"
-    )
+    # 仅当卡尺真的识别出震荡箱体时才描述上下沿；否则按「证据不足不虚构」铁律显式说明缺省。
+    if tr:
+        default_s1 = (
+            f"价格在 `{tr.get('start_time', '')}` 至 `{tr.get('end_time', '')}` 构筑宽幅震荡箱体 `TR_01`"
+            f"（下沿 `${tr.get('low_price')}`，上沿 `${tr.get('high_price')}`，箱体高度 `${tr.get('height')}`）。{gap_clause}"
+        )
+    else:
+        default_s1 = (
+            "本窗口内未形成满足有效触碰次数的震荡箱体，故不输出 `TR_01` 的上下沿与箱体高度，"
+            f"避免用模板默认值冒充真实边界。{gap_clause}"
+        )
     if len(sup) >= 2:
         default_s2 = (
             f"连接局部波谷 `{sup[0]['id']} ({sup[0]['time']} 针尖 ${sup[0]['price']})` 与 "
@@ -281,11 +288,26 @@ def build_structured_replay_steps(
     else:
         default_s2 = "沿阶段低点针尖连出动态支撑参考线，可在左图直接拖拽端点验证不同主观斜率。"
 
-    default_s3 = (
-        f"`{bo.get('bar_time', '')}` 出现关键方向选择（收盘 `${bo.get('close', 0)}`），"
-        f"按等距目标测算尺 `MM` 给出客观参考刻度：`0% (${mm.get('0%', 0)})` → `50% (${mm.get('50%', 0)})` → `100% (${mm.get('100%', 0)})`。\n"
-        f"- **什么会改变这个判断？**：若后续常规收盘（`16:00 ET`）放量重新站回箱体下沿 `${tr.get('low_price', 0)}` 且量比高于前20日均量，则破位延伸结构证伪。"
-    )
+    if tr:
+        falsify_ref = f"箱体下沿 `${tr.get('low_price')}`"
+    elif len(sup) >= 2:
+        falsify_ref = f"最近有效波谷针尖 `${sup[1]['price']}`"
+    else:
+        falsify_ref = "窗口内最近一个有效波谷针尖"
+
+    # 同理，突破柱与 MM 目标尺缺失时不得用 0 冒充刻度。
+    if bo and mm:
+        default_s3 = (
+            f"`{bo.get('bar_time', '')}` 出现关键方向选择（收盘 `${bo.get('close')}`），"
+            f"按等距目标测算尺 `MM` 给出客观参考刻度：`0% (${mm.get('0%')})` → `50% (${mm.get('50%')})` → `100% (${mm.get('100%')})`。\n"
+            f"- **什么会改变这个判断？**：若后续常规收盘（`16:00 ET`）放量重新站回{falsify_ref} 且量比高于前20日均量，则破位延伸结构证伪。"
+        )
+    else:
+        default_s3 = (
+            "本窗口未出现带量能确认的方向选择 K 线，`MM` 等距目标尺不成立，"
+            "因此不输出 0% / 50% / 100% 目标刻度。\n"
+            f"- **什么会改变这个判断？**：若后续常规收盘（`16:00 ET`）放量重新站回{falsify_ref} 且量比高于前20日均量，则当前整理结论需要重估。"
+        )
 
     # 若真实大模型输出了三段 Markdown，则优先提取模型原文并与 linked_ids 绑定
     s1_txt, s2_txt, s3_txt = default_s1, default_s2, default_s3

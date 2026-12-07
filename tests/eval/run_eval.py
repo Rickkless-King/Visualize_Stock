@@ -25,6 +25,24 @@ DATE = re.compile(r"(?<!\d)[12]\d{3}-\d{2}-\d{2}(?!\d)")
 MONEY = re.compile(r"(?:\$\s*|(?:收盘价|股价|价格)\s*[为是:=：]?\s*)(\d+(?:\.\d+)?)|(\d+(?:\.\d+)?)\s*美元")
 
 
+def load_cases():
+    """合并基线与扩容金标：golden_set.json 为 1-20 题，pool_21_40 为 21-40 题.
+
+    扩容池为可选文件，缺失时自动退化为基线 20 题，不阻断既有评测流程。
+    """
+    here = Path(__file__).parent
+    cases = json.loads((here / "golden_set.json").read_text(encoding="utf-8"))
+    pool = here / "golden_set_pool_21_40.json"
+    if pool.exists():
+        cases = cases + json.loads(pool.read_text(encoding="utf-8"))
+    seen = set()
+    for case in cases:
+        if case["case_id"] in seen:
+            raise ValueError(f"金标 case_id 重复：{case['case_id']}")
+        seen.add(case["case_id"])
+    return cases
+
+
 class Meter(httpx.BaseTransport):
     """Capture usage and requested brush arguments before snapping, never request headers."""
     def __init__(self):
@@ -251,7 +269,7 @@ def main():
     parser.add_argument("--input-usd", type=float, help="模型每百万输入 token 美元单价")
     parser.add_argument("--output-usd", type=float, help="模型每百万输出 token 美元单价")
     args = parser.parse_args()
-    cases = json.loads(Path(__file__).with_name("golden_set.json").read_text(encoding="utf-8"))
+    cases = load_cases()
     # 行为探针只用假响应，先于读取 live 配置，不请求供应商。
     try:
         detect_swing_points(window(cases[0]))
