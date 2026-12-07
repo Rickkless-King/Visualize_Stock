@@ -170,3 +170,38 @@ def list_canvas_snapshots(
         if item:
             out.append(item)
     return out
+
+
+def get_latest_snapshot_for_thread(db_path: str | Path, thread_id: str) -> dict[str, Any] | None:
+    """读取指定会话最近保存的一份时间胶囊快照."""
+    if not thread_id:
+        return None
+    init_snapshot_tables(db_path)
+    with closing(sqlite3.connect(db_path)) as conn:
+        row = conn.execute(
+            "SELECT snapshot_id FROM canvas_snapshots WHERE thread_id = ? ORDER BY updated_at DESC LIMIT 1",
+            (thread_id,),
+        ).fetchone()
+    return get_canvas_snapshot(db_path, row[0]) if row else None
+
+
+def delete_snapshots_for_thread(db_path: str | Path, thread_id: str) -> int:
+    """级联清理指定会话下的全部画布快照."""
+    if not thread_id:
+        return 0
+    init_snapshot_tables(db_path)
+    with closing(sqlite3.connect(db_path)) as conn:
+        cur = conn.execute("DELETE FROM canvas_snapshots WHERE thread_id = ?", (thread_id,))
+        conn.commit()
+        return int(cur.rowcount)
+
+
+def delete_snapshots_for_sheet(db_path: str | Path, sheet_id: str) -> int:
+    """级联清理指定工作表下的全部画布快照."""
+    if not sheet_id:
+        return 0
+    init_snapshot_tables(db_path)
+    with closing(sqlite3.connect(db_path)) as conn:
+        cur = conn.execute("DELETE FROM canvas_snapshots WHERE sheet_id = ?", (sheet_id,))
+        conn.commit()
+        return int(cur.rowcount)

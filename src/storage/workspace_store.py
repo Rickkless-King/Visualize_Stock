@@ -22,6 +22,7 @@ from typing import Any
 import uuid
 
 from providers.us_equity import normalize_symbol
+from storage.snapshot_store import init_snapshot_tables
 
 
 def _now_iso() -> str:
@@ -33,7 +34,28 @@ DEFAULT_SHEET_VIEW_STATE: dict[str, Any] = {
     "showVolBand": False,
     "viewStart": None,
     "viewEnd": None,
+    "layoutMode": "1x1",
+    "panes": [],
+    "activePaneIdx": 0,
+    "compareSymbols": [],
+    "chartStyle": "line_only",
+    "chartStyleExplicit": False,
+    "maPeriods": [10, 20],
+    "riskPlan": None,
+    "theme": "dark",
 }
+
+
+def _normalize_sheet_state(raw_state: dict[str, Any] | None) -> dict[str, Any]:
+    """统一工作表视图默认值，并将未显式锁定旧模式的历史工作表平滑升级为纯折线 + 默认均线."""
+    merged = dict(DEFAULT_SHEET_VIEW_STATE)
+    if isinstance(raw_state, dict):
+        merged.update(raw_state)
+    if not merged.get("chartStyleExplicit"):
+        merged["chartStyle"] = "line_only"
+    if not isinstance(merged.get("maPeriods"), list):
+        merged["maPeriods"] = [10, 20]
+    return merged
 
 
 def init_workspace_tables(db_path: str | Path) -> None:
@@ -154,7 +176,7 @@ def list_sheets(db_path: str | Path) -> list[dict[str, Any]]:
                     "name": r[1],
                     "symbol": r[2],
                     "timeframe": r[3],
-                    "state": json.loads(r[4] or "{}"),
+                    "state": _normalize_sheet_state(json.loads(r[4] or "{}")),
                     "active_thread_id": r[5],
                     "sort_order": int(r[6]),
                     "updated_at": r[7],
@@ -263,11 +285,21 @@ def save_sheet(
 
 
 def delete_sheet(db_path: str | Path, sheet_id: str) -> list[dict[str, Any]]:
-    """删除指定工作表（至少保留 1 张工作表防空屏）."""
+    """删除指定工作表并级联清理其名下线程、消息与画布快照（至少保留 1 张防空屏）."""
     ensure_default_sheets(db_path)
+    init_snapshot_tables(db_path)
     with closing(sqlite3.connect(db_path)) as conn:
         total = conn.execute("SELECT COUNT(*) FROM workspace_sheets").fetchone()[0]
         if total > 1:
+            t_rows = conn.execute(
+                "SELECT thread_id FROM chat_threads WHERE sheet_id = ?",
+                (sheet_id,),
+            ).fetchall()
+            for (tid,) in t_rows:
+                conn.execute("DELETE FROM chat_messages WHERE thread_id = ?", (tid,))
+                conn.execute("DELETE FROM canvas_snapshots WHERE thread_id = ?", (tid,))
+            conn.execute("DELETE FROM canvas_snapshots WHERE sheet_id = ?", (sheet_id,))
+            conn.execute("DELETE FROM chat_threads WHERE sheet_id = ?", (sheet_id,))
             conn.execute("DELETE FROM workspace_sheets WHERE sheet_id = ?", (sheet_id,))
             conn.commit()
     return list_sheets(db_path)
@@ -280,18 +312,149 @@ def create_new_thread(
     timeframe: str = "1D",
     title: str = "",
     anchor: dict[str, Any] | None = None,
+    reuse_if_empty: bool = True,
 ) -> dict[str, Any]:
-    """在指定工作表下点击『➕ 新对话』时创建全新隔离会话并设为当前激活."""
+    """在指定工作表下点击『新对话』时创建全新隔离会话；若当前激活会话本就为空则原地重置以防垃圾堆积."""
     ensure_default_sheets(db_path)
-    norm_sym, _ = normalize_symbol(symbol)
+    norm_sym, ticker = normalize_symbol(symbol)
+    label = ticker or "空白页"
+    now = _now_iso()
     with closing(sqlite3.connect(db_path)) as conn:
+        if reuse_if_empty and sheet_id:
+            row = conn.execute(
+                """
+                SELECT s.active_thread_id, t.symbol,
+                       (SELECT COUNT(*) FROM chat_messages m WHERE m.thread_id = s.active_thread_id) AS msg_cnt
+                FROM workspace_sheets s
+                JOIN chat_threads t ON t.thread_id = s.active_thread_id
+                WHERE s.sheet_id = ?
+                """,
+                (sheet_id,),
+            ).fetchone()
+            if row and row[1] == norm_sym and int(row[2] or 0) == 0:
+                clean_title = title.strip() if title else f"{label} 新研究会话 ({timeframe})"
+                conn.execute(
+                    """
+                    UPDATE chat_threads
+                    SET timeframe = ?, title = ?, anchor_json = ?, updated_at = ?
+                    WHERE thread_id = ?
+                    """,
+                    (timeframe, clean_title, json.dumps(anchor or {}, ensure_ascii=False), now, row[0]),
+                )
+                conn.commit()
+                return get_thread_detail(db_path, row[0])  # type: ignore[return-value]
+
         tid = _create_thread_row(conn, sheet_id, norm_sym, timeframe, title=title, anchor=anchor)
         conn.execute(
             "UPDATE workspace_sheets SET active_thread_id = ?, updated_at = ? WHERE sheet_id = ?",
-            (tid, _now_iso(), sheet_id),
+            (tid, now, sheet_id),
         )
         conn.commit()
     return get_thread_detail(db_path, tid)  # type: ignore[return-value]
+
+
+def delete_thread(db_path: str | Path, thread_id: str) -> dict[str, Any] | None:
+    """级联删除历史会话（消息+快照+线程）；若恰为某工作表当前激活会话则自动无缝绑定新干净会话."""
+    if not thread_id:
+        return None
+    ensure_default_sheets(db_path)
+    init_snapshot_tables(db_path)
+    now = _now_iso()
+    rebound_sheets: list[dict[str, str]] = []
+
+    with closing(sqlite3.connect(db_path)) as conn:
+        t_row = conn.execute(
+            "SELECT thread_id, sheet_id, symbol, timeframe FROM chat_threads WHERE thread_id = ?",
+            (thread_id,),
+        ).fetchone()
+        if not t_row:
+            return None
+
+        affected_sheets = conn.execute(
+            "SELECT sheet_id, symbol, timeframe FROM workspace_sheets WHERE active_thread_id = ?",
+            (thread_id,),
+        ).fetchall()
+
+        conn.execute("DELETE FROM chat_messages WHERE thread_id = ?", (thread_id,))
+        conn.execute("DELETE FROM canvas_snapshots WHERE thread_id = ?", (thread_id,))
+        conn.execute("DELETE FROM chat_threads WHERE thread_id = ?", (thread_id,))
+
+        for s_id, s_sym, s_tf in affected_sheets:
+            fallback = conn.execute(
+                """
+                SELECT thread_id FROM chat_threads
+                WHERE sheet_id = ? AND symbol = ?
+                ORDER BY updated_at DESC LIMIT 1
+                """,
+                (s_id, s_sym),
+            ).fetchone()
+            if fallback:
+                new_tid = fallback[0]
+            else:
+                new_tid = _create_thread_row(conn, s_id, s_sym, s_tf)
+            conn.execute(
+                "UPDATE workspace_sheets SET active_thread_id = ?, updated_at = ? WHERE sheet_id = ?",
+                (new_tid, now, s_id),
+            )
+            rebound_sheets.append({"sheet_id": s_id, "active_thread_id": new_tid})
+
+        conn.commit()
+
+    return {
+        "deleted": True,
+        "thread_id": thread_id,
+        "rebound_sheets": rebound_sheets,
+    }
+
+
+def prune_threads(
+    db_path: str | Path,
+    sheet_id: str = "",
+    symbol: str = "",
+    mode: str = "empty_only",
+) -> dict[str, Any]:
+    """清理垃圾空会话（或非激活历史会话），防止历史抽屉膨胀与云端 800KB 超限."""
+    ensure_default_sheets(db_path)
+    init_snapshot_tables(db_path)
+    norm_sym, _ = normalize_symbol(symbol) if symbol else ("", "")
+    deleted_ids: list[str] = []
+
+    with closing(sqlite3.connect(db_path)) as conn:
+        active_rows = conn.execute("SELECT active_thread_id FROM workspace_sheets").fetchall()
+        active_ids = {r[0] for r in active_rows}
+
+        clauses: list[str] = []
+        params: list[Any] = []
+        if sheet_id:
+            clauses.append("t.sheet_id = ?")
+            params.append(sheet_id)
+        if norm_sym:
+            clauses.append("t.symbol = ?")
+            params.append(norm_sym)
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        candidates = conn.execute(
+            f"""
+            SELECT t.thread_id, COUNT(m.msg_id) AS msg_cnt
+            FROM chat_threads t
+            LEFT JOIN chat_messages m ON m.thread_id = t.thread_id
+            {where_sql}
+            GROUP BY t.thread_id
+            """,
+            tuple(params),
+        ).fetchall()
+
+        for tid, msg_cnt in candidates:
+            if tid in active_ids:
+                continue
+            if mode == "empty_only" and int(msg_cnt or 0) > 0:
+                continue
+            conn.execute("DELETE FROM chat_messages WHERE thread_id = ?", (tid,))
+            conn.execute("DELETE FROM canvas_snapshots WHERE thread_id = ?", (tid,))
+            conn.execute("DELETE FROM chat_threads WHERE thread_id = ?", (tid,))
+            deleted_ids.append(tid)
+        conn.commit()
+
+    return {"deleted_count": len(deleted_ids), "deleted_thread_ids": deleted_ids}
 
 
 def rename_thread(

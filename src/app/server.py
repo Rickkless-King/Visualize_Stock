@@ -8,19 +8,28 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
+import threading
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 import httpx
 from pydantic import BaseModel
 from app.public_guard import install_public_guard, with_public_request_config
 
+from agent.catalyst_curator import (
+    get_cached_symbol_catalysts,
+    refresh_symbol_catalysts,
+)
 from agent.orchestrator import (
     is_structure_replay_intent,
+    stream_desk_copilot,
     stream_price_action_replay,
 )
 from engine.pin_detector import (
@@ -29,19 +38,26 @@ from engine.pin_detector import (
     compute_volume_band_series,
 )
 from engine.resampler import SUPPORTED_TIMEFRAMES, resample_bars
+from engine.risk_calc import evaluate_interactive_risk_lines
+from engine.series_aligner import build_normalized_overlays
 from engine.structure_detector import (
     build_structure_caliper,
     find_trendline_divergence,
 )
 from providers.llm_gateway import (
     format_sse_event,
-    stream_isolated_followup,
     stream_pin_attribution,
+)
+from providers.market_feed import (
+    get_batch_quotes,
+    get_chart_feed,
+    load_authoritative_daily_bars,
+    should_use_live_feed,
 )
 from providers.us_equity import (
     fetch_daily_bars,
+    get_asset_profile,
     get_corporate_events,
-    get_live_session_status,
     get_symbol_meta,
     normalize_symbol,
     search_symbols,
@@ -51,6 +67,7 @@ from storage.bars_store import (
     load_stored_daily_bars,
     save_daily_bars,
 )
+from storage.cloud_workspace import guest_storage
 from storage.secret_vault import (
     PROVIDER_PRESETS,
     load_llm_config,
@@ -58,6 +75,7 @@ from storage.secret_vault import (
 )
 from storage.snapshot_store import (
     get_canvas_snapshot,
+    get_latest_snapshot_for_thread,
     list_canvas_snapshots,
     save_canvas_snapshot,
 )
@@ -66,16 +84,47 @@ from storage.workspace_store import (
     build_isolated_context_messages,
     create_new_thread,
     delete_sheet,
+    delete_thread,
     ensure_default_sheets,
     get_thread_detail,
     list_threads,
+    prune_threads,
     rename_thread,
     save_sheet,
 )
 
+ensure_default_sheets = guest_storage(ensure_default_sheets)
+save_sheet = guest_storage(save_sheet)
+delete_sheet = guest_storage(delete_sheet)
+create_new_thread = guest_storage(create_new_thread)
+rename_thread = guest_storage(rename_thread)
+delete_thread = guest_storage(delete_thread)
+prune_threads = guest_storage(prune_threads)
+append_thread_message = guest_storage(append_thread_message)
+get_thread_detail = guest_storage(get_thread_detail)
+list_threads = guest_storage(list_threads)
+build_isolated_context_messages = guest_storage(build_isolated_context_messages)
+
+save_canvas_snapshot = guest_storage(save_canvas_snapshot)
+get_canvas_snapshot = guest_storage(get_canvas_snapshot)
+list_canvas_snapshots = guest_storage(list_canvas_snapshots)
+get_latest_snapshot_for_thread = guest_storage(get_latest_snapshot_for_thread)
+get_cached_symbol_catalysts = guest_storage(get_cached_symbol_catalysts)
+refresh_symbol_catalysts = guest_storage(refresh_symbol_catalysts)
+
+_DERIVED_CACHE_LOCK = threading.Lock()
+_DERIVED_BARS_CACHE: OrderedDict[tuple[Any, ...], dict[str, Any]] = OrderedDict()
+
+
+class CatalystRefreshRequest(BaseModel):
+    symbol: str = "US:NVDA"
+    timeframe: str = "1D"
+    force: bool = False
+
 DEFAULT_DB_PATH = Path(__file__).resolve().parents[2] / "data" / "market_bars.sqlite3"
 load_llm_config = with_public_request_config(load_llm_config)
-STATIC_INDEX = Path(__file__).resolve().parent / "static" / "index.html"
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+STATIC_INDEX = STATIC_DIR / "index.html"
 
 
 class LLMConfigRequest(BaseModel):
@@ -120,6 +169,25 @@ class ChatFollowupRequest(BaseModel):
     message: str = ""
     attachments: list[dict[str, str]] = []
     selected_pin: dict[str, Any] | None = None
+    workspace_context: dict[str, Any] | None = None
+    action_deltas: list[dict[str, Any]] = []
+
+
+class ThreadPruneRequest(BaseModel):
+    sheet_id: str = ""
+    symbol: str = ""
+    mode: str = "empty_only"
+
+
+class RiskEvaluateRequest(BaseModel):
+    symbol: str = "US:NVDA"
+    timeframe: str = "1D"
+    entry_price: float
+    stop_price: float
+    target_price: float
+    account_equity: float = 100000.0
+    max_risk_pct: float = 0.02
+    min_rr: float = 2.0
 
 
 class StructureReplayRequest(BaseModel):
@@ -151,61 +219,136 @@ def create_app(
     active_db = db_path or DEFAULT_DB_PATH
     if db_path is None and os.environ.get("DB_DIR"):
         active_db = Path(os.environ["DB_DIR"]) / DEFAULT_DB_PATH.name
-    app = FastAPI(title="Visualize_Stock Stage 02 API", version="0.2.0")
+    app = FastAPI(title="Visualize_Stock Desk 2.0 API", version="2.0.0")
     install_public_guard(app)
+    app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
     @app.get("/", include_in_schema=False)
     def serve_index() -> FileResponse:
         return FileResponse(STATIC_INDEX)
 
     @app.post("/api/sync/{symbol}")
-    def sync_symbol(symbol: str) -> dict[str, Any]:
-        """点击网页『重新导入并防重体检』时触发：取数 -> 幂等存库 -> 检查有无漏采交易日."""
+    def sync_symbol(symbol: str, force: bool = Query(default=False)) -> dict[str, Any]:
+        """点击网页『重新导入并防重体检』时触发：实时刷新或离线防重存库并核验缺口."""
         norm_sym, _ = normalize_symbol(symbol)
-        raw_bars = fetch_daily_bars(norm_sym, prefer_offline=True)
-        stored_count = save_daily_bars(active_db, norm_sym, raw_bars)
-        stored_bars = load_stored_daily_bars(active_db, norm_sym)
-        missing_days = find_missing_weekdays(stored_bars)
+        if os.getenv("MARKET_BUCKET"):
+            _, bars, _, _ = load_authoritative_daily_bars(active_db, norm_sym, live=False)
+            return {"symbol": norm_sym, "imported_batch_size": 0, "stored_count": len(bars), "missing_days": []}
+        live_mode = should_use_live_feed(True if force else None)
+        if not live_mode:
+            raw_bars = fetch_daily_bars(norm_sym, prefer_offline=True)
+            stored_count = save_daily_bars(active_db, norm_sym, raw_bars)
+            stored_bars = load_stored_daily_bars(active_db, norm_sym)
+            missing_days = find_missing_weekdays(stored_bars)
+            return {
+                "symbol": norm_sym,
+                "imported_batch_size": len(raw_bars),
+                "stored_count": stored_count,
+                "missing_days": missing_days,
+            }
+        _, stored_bars, source, is_fallback = load_authoritative_daily_bars(
+            active_db, norm_sym, live=True, force_refresh=True
+        )
+        missing_days = [] if norm_sym.startswith("OKX:") else find_missing_weekdays(stored_bars)
         return {
             "symbol": norm_sym,
-            "imported_batch_size": len(raw_bars),
-            "stored_count": stored_count,
+            "imported_batch_size": len(stored_bars),
+            "stored_count": len(stored_bars),
             "missing_days": missing_days,
+            "data_source": source,
+            "is_offline_fallback": is_fallback,
         }
 
     @app.get("/api/symbols/search")
     def api_search_symbols(q: str = Query(default="", description="代码/中文简称/英文公司名")) -> dict[str, Any]:
-        """支持 NVDA / nvda / 英伟达 / Nvidia / GTLB 实时模糊搜索与补全."""
-        return {"items": search_symbols(q, limit=8)}
+        """支持 NVDA / 英伟达 / BTC-USDT / 比特币 跨市场搜索补全."""
+        return {"items": search_symbols(q, limit=10)}
 
     @app.get("/api/bars")
     def get_bars(
-        symbol: str = Query(default="US:NVDA", description="股票代码或中英文简称，如 NVDA / 英伟达 / Nvidia / GTLB"),
+        symbol: str = Query(default="US:NVDA", description="股票代码或中英文简称"),
         tf: str = Query(default="1D", description="目标周期：1D / 1W / 1M / 1Q"),
+        live: bool | None = Query(default=None, description="显式控制是否拉取实时行情"),
     ) -> dict[str, Any]:
-        """点击网页周期或地址栏输入股票时触发：读库 -> 实时聚合 -> 挂载 E/S/D/! 图钉与量能参考带."""
+        """加载已收盘权威 K 线 + 盘中呼吸折线实时状态 + 图钉/量能带/未来催化."""
         if tf not in SUPPORTED_TIMEFRAMES:
             raise HTTPException(status_code=400, detail=f"不支持的周期 {tf}，仅支持 {SUPPORTED_TIMEFRAMES}")
 
-        norm_sym, _ = normalize_symbol(symbol)
-        if not norm_sym:
-            raise HTTPException(status_code=400, detail="请输入有效的股票代码或简称")
-        daily_bars = load_stored_daily_bars(active_db, norm_sym)
-        if not daily_bars:
-            try:
-                seeded = fetch_daily_bars(norm_sym, prefer_offline=True)
-            except Exception as exc:
-                raise HTTPException(status_code=404, detail=f"未找到美股标的 '{symbol}' 的行情数据（请检查代码或简称）") from exc
-            if not seeded:
-                raise HTTPException(status_code=404, detail=f"标的 '{symbol}' 暂无日线数据")
-            save_daily_bars(active_db, norm_sym, seeded)
-            daily_bars = load_stored_daily_bars(active_db, norm_sym)
+        try:
+            feed = get_chart_feed(active_db, symbol, timeframe=tf, live=live)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=404, detail=f"未找到标的 '{symbol}' 的行情数据：{exc}") from exc
 
-        # 👇 完整保留你在 Stage 01 亲手写通的重采样与缺口体检代码
-        bars=resample_bars(daily_bars,tf)
-        missing_days=find_missing_weekdays(daily_bars)
+        norm_sym = feed["symbol"]
+        daily_bars = feed["daily_bars"]
+        bars = feed["bars"]
+        if not daily_bars or not bars:
+            raise HTTPException(status_code=404, detail=f"标的 '{symbol}' 暂无日线数据")
 
-        events = get_corporate_events(norm_sym)
+        is_crypto = norm_sym.startswith("OKX:")
+        live_enabled = should_use_live_feed(live)
+        last_b = daily_bars[-1]
+        cache_sig = (norm_sym, tf, len(daily_bars), str(last_b["time"]), float(last_b["close"]))
+
+        with _DERIVED_CACHE_LOCK:
+            derived = _DERIVED_BARS_CACHE.get(cache_sig)
+            if derived is not None:
+                _DERIVED_BARS_CACHE.move_to_end(cache_sig)
+
+        if derived is None:
+            missing_days = [] if is_crypto else find_missing_weekdays(daily_bars)
+            events = (
+                {"earnings": [], "splits": [], "dividends": [], "news": [], "future_catalysts": []}
+                if is_crypto
+                else get_corporate_events(norm_sym)
+            )
+            pins = [] if is_crypto else build_all_pins(norm_sym, bars, events)
+            volume_band = compute_volume_band_series(bars)
+            derived = {
+                "missing_days": missing_days,
+                "events": events,
+                "pins": pins,
+                "volume_band": volume_band,
+                "default_pin_count": sum(1 for p in pins if p["default_visible"]),
+            }
+            with _DERIVED_CACHE_LOCK:
+                _DERIVED_BARS_CACHE[cache_sig] = derived
+                if len(_DERIVED_BARS_CACHE) > 64:
+                    _DERIVED_BARS_CACHE.popitem(last=False)
+
+        events = dict(derived["events"])
+        catalyst_source = "deterministic_sample"
+        if live_enabled:
+            cached_cat = get_cached_symbol_catalysts(active_db, norm_sym, anchor_date=str(bars[-1]["time"]))
+            if cached_cat and cached_cat.get("events"):
+                events["future_catalysts"] = cached_cat["events"]
+                catalyst_source = cached_cat.get("source_mode", "cached_curator")
+            else:
+                fresh_cat = refresh_symbol_catalysts(
+                    active_db,
+                    norm_sym,
+                    bars,
+                    timeframe=tf,
+                    llm_cfg=None,
+                    allow_network=False,
+                )
+                events["future_catalysts"] = [
+                    {
+                        "date": ev["raw_timestamp"],
+                        "category": ev["category"],
+                        "confidence": ev["confidence"],
+                        "curation_track": ev["curation_track"],
+                        "title": ev["title"],
+                        "summary": ev["summary"],
+                        "source_url": (ev.get("facts") or {}).get("source_url", ""),
+                        "evidence_quote": (ev.get("facts") or {}).get("evidence_quote", ""),
+                    }
+                    for ev in (fresh_cat["future_horizon"].get("events") or [])
+                ]
+                catalyst_source = fresh_cat.get("source_mode", "local_domain_curator")
+
         vis_slots_by_tf = {"1D": 24, "1W": 14, "1M": 6, "1Q": 4}
         future_horizon = build_future_horizon(
             norm_sym,
@@ -214,37 +357,121 @@ def create_app(
             horizon_slots=24,
             visual_slots=vis_slots_by_tf.get(tf, 12),
         )
-
-        # -----------------------------------------------------------------
-        # 🌱 Step 2.3 温柔填空（仅需把下方 3 行默认空值替换成 3~4 行真实调用，让历史 E/S/D/! 图钉与量能带上屏！）
-        #
-        # 🔗 全链路位置：
-        #   • 谁触发我：浏览器加载画布、切换『日线/周线/月线/季线』或切换『NVDA / AAPL』；
-        #   • 上面已帮你取好 events 台账并点亮了右侧『未来催化水平延伸轨 future_horizon』；
-        #   • 你只需调用你写好的图钉与量能带引擎，替换下面 3 行空壳默认值：
-        #       1) pins = build_all_pins(norm_sym, bars, events)
-        #       2) volume_band = compute_volume_band_series(bars)
-        #       3) default_pin_count = sum(1 for p in pins if p["default_visible"])
-        # -----------------------------------------------------------------
-        pins=build_all_pins(norm_sym,bars,events)
-        volume_band=compute_volume_band_series(bars)
-        default_pin_count=sum(1 for p in pins if p["default_visible"])
+        future_horizon["source_mode"] = catalyst_source
 
         return {
             "symbol": norm_sym,
-            "symbol_meta": get_symbol_meta(norm_sym),
+            "symbol_meta": feed["symbol_meta"],
+            "asset_profile": feed["asset_profile"],
             "timeframe": tf,
             "daily_count": len(daily_bars),
             "bar_count": len(bars),
-            "missing_days": missing_days,
-            "unfinished_tail": tf in ("1W", "1M", "1Q"),
+            "missing_days": derived["missing_days"],
+            "unfinished_tail": tf in ("1W", "1M", "1Q") or bool(feed["live_session"].get("is_trading")),
+            "as_of": last_b["time"],
+            "volume_unit": feed["asset_profile"]["volume_unit"],
+            "data_source": feed["data_source"],
+            "is_offline_fallback": feed["is_offline_fallback"],
             "bars": bars,
-            "pins": pins,
-            "default_pin_count": default_pin_count,
-            "volume_band": volume_band,
-            "live_session": get_live_session_status(),
+            "pins": derived["pins"],
+            "default_pin_count": derived["default_pin_count"],
+            "volume_band": derived["volume_band"],
+            "live_session": feed["live_session"],
             "future_horizon": future_horizon,
         }
+
+    @app.get("/api/catalysts/{symbol}")
+    def api_get_symbol_catalysts(
+        symbol: str,
+        tf: str = Query(default="1D"),
+        force: bool = Query(default=False),
+    ) -> dict[str, Any]:
+        """读取或触发更新指定标的专属未来催化事件清单（严格过滤已过期日期）."""
+        norm_sym, bars = _load_resampled_bars(symbol, tf)
+        llm_cfg = load_llm_config(active_db, include_raw_key=True)
+        return refresh_symbol_catalysts(
+            active_db,
+            norm_sym,
+            bars,
+            timeframe=tf,
+            llm_cfg=llm_cfg,
+            force=force,
+            allow_network=should_use_live_feed(None),
+            transport=llm_transport,
+        )
+
+    @app.post("/api/catalysts/refresh")
+    def api_refresh_symbol_catalysts(req: CatalystRefreshRequest) -> dict[str, Any]:
+        """切股或开启工作台时自动触发：异步为当前标的策展最新未来事件时间轴."""
+        norm_sym, bars = _load_resampled_bars(req.symbol, req.timeframe)
+        llm_cfg = load_llm_config(active_db, include_raw_key=True)
+        return refresh_symbol_catalysts(
+            active_db,
+            norm_sym,
+            bars,
+            timeframe=req.timeframe,
+            llm_cfg=llm_cfg,
+            force=req.force,
+            allow_network=should_use_live_feed(None),
+            transport=llm_transport,
+        )
+
+    @app.get("/api/market/feed")
+    def api_market_feed(
+        symbol: str = Query(default="US:NVDA"),
+        tf: str = Query(default="1D"),
+        compare: str = Query(default="", description="逗号分隔的对比标的，如 AMD,QQQ"),
+        anchor_time: str = Query(default="", description="0% 归一化起点日期"),
+        live: bool | None = Query(default=None),
+    ) -> dict[str, Any]:
+        """一站式返回主标的、盘中呼吸分时与同图 0% 归一化叠加对比数据."""
+        primary = get_bars(symbol=symbol, tf=tf, live=live)
+        compare_list = [x.strip() for x in compare.split(",") if x.strip()][:4]
+        overlay_map: dict[str, list[dict[str, Any]]] = {}
+        if compare_list:
+            def _fetch_cmp(c_sym: str) -> tuple[str, list[dict[str, Any]]] | None:
+                try:
+                    c_feed = get_chart_feed(active_db, c_sym, timeframe=tf, live=live)
+                    if c_feed["bars"]:
+                        return c_feed["symbol"], c_feed["bars"]
+                except Exception:
+                    return None
+                return None
+
+            with ThreadPoolExecutor(max_workers=min(4, len(compare_list))) as pool:
+                for res in pool.map(_fetch_cmp, compare_list):
+                    if res:
+                        overlay_map[res[0]] = res[1]
+        normalized = (
+            build_normalized_overlays(primary["symbol"], primary["bars"], overlay_map, anchor_time=anchor_time or None)
+            if overlay_map
+            else None
+        )
+        return {**primary, "compare_overlays": normalized}
+
+    @app.get("/api/market/quotes")
+    def api_market_quotes(
+        symbols: str = Query(default="US:NVDA", description="逗号分隔标的列表"),
+        live: bool | None = Query(default=None),
+    ) -> dict[str, Any]:
+        """供盘中呼吸光点与 4 宫格 5 秒定时刷新的轻量实时报价接口."""
+        sym_list = [s.strip() for s in symbols.split(",") if s.strip()]
+        return {"quotes": get_batch_quotes(active_db, sym_list, live=live)}
+
+    @app.post("/api/canvas/evaluate-risk")
+    def api_evaluate_risk(req: RiskEvaluateRequest) -> dict[str, Any]:
+        """0 Token 毫秒级复算交互式入场/止损/止盈三线风控指标."""
+        norm_sym, bars = _load_resampled_bars(req.symbol, req.timeframe)
+        res = evaluate_interactive_risk_lines(
+            bars=bars,
+            entry_price=req.entry_price,
+            stop_price=req.stop_price,
+            target_price=req.target_price,
+            account_equity=req.account_equity,
+            max_risk_pct=req.max_risk_pct,
+            min_rr=req.min_rr,
+        )
+        return {"symbol": norm_sym, "timeframe": req.timeframe, "evaluation": res}
 
     @app.get("/api/llm/config")
     def get_llm_config() -> dict[str, Any]:
@@ -337,11 +564,25 @@ def create_app(
 
     @app.patch("/api/agent/threads/{thread_id}")
     def api_rename_thread(thread_id: str, req: ThreadRenameRequest) -> dict[str, Any]:
-        """在『🕘 历史会话』列表中重命名指定会话标题并持久化."""
+        """在历史对话列表中重命名指定会话标题并持久化."""
         updated = rename_thread(active_db, thread_id, req.title)
         if not updated:
             raise HTTPException(status_code=404, detail="未找到该历史会话")
         return {"thread": updated}
+
+    @app.delete("/api/agent/threads/{thread_id}")
+    def api_delete_thread(thread_id: str) -> dict[str, Any]:
+        """单条级联删除历史会话及其消息与画布快照；若正激活则无缝绑定新干净会话."""
+        result = delete_thread(active_db, thread_id)
+        if not result:
+            raise HTTPException(status_code=404, detail="未找到该历史会话")
+        return {**result, "sheets": ensure_default_sheets(active_db)}
+
+    @app.post("/api/agent/threads/prune")
+    def api_prune_threads(req: ThreadPruneRequest) -> dict[str, Any]:
+        """一键清理 0 消息空会话或非激活历史会话."""
+        res = prune_threads(active_db, sheet_id=req.sheet_id, symbol=req.symbol, mode=req.mode)
+        return {**res, "sheets": ensure_default_sheets(active_db)}
 
     @app.post("/api/agent/pin-stream")
     def explain_pin_stream(req: PinExplainRequest) -> StreamingResponse:
@@ -403,19 +644,15 @@ def create_app(
         )
 
     def _load_resampled_bars(symbol: str, tf: str) -> tuple[str, list[dict[str, Any]]]:
-        """供 Stage 03 几何卡尺、边说边画与分歧计算复用的内部读库聚合助手."""
+        """供结构卡尺、边说边画与分歧计算复用的内部读库聚合助手."""
         if tf not in SUPPORTED_TIMEFRAMES:
             raise HTTPException(status_code=400, detail=f"不支持的周期 {tf}")
         norm_sym, _ = normalize_symbol(symbol)
         if not norm_sym:
             raise HTTPException(status_code=400, detail="请输入有效的股票代码或简称")
-        daily_bars = load_stored_daily_bars(active_db, norm_sym)
+        _, daily_bars, _, _ = load_authoritative_daily_bars(active_db, norm_sym)
         if not daily_bars:
-            seeded = fetch_daily_bars(norm_sym, prefer_offline=True)
-            if not seeded:
-                raise HTTPException(status_code=404, detail=f"标的 '{symbol}' 暂无日线数据")
-            save_daily_bars(active_db, norm_sym, seeded)
-            daily_bars = load_stored_daily_bars(active_db, norm_sym)
+            raise HTTPException(status_code=404, detail=f"标的 '{symbol}' 暂无日线数据")
         return norm_sym, resample_bars(daily_bars, tf)
 
     def _build_replay_streaming_response(
@@ -618,10 +855,12 @@ def create_app(
 
     @app.post("/api/agent/chat-stream")
     def followup_chat_stream(req: ChatFollowupRequest) -> StreamingResponse:
-        """在当前工作表的物理隔离会话内进行多轮自由追问（支持边说边画结构复盘、图片/音视频附件与 @表名 跨表对比）."""
+        """统一工作台智能体对话接口：自动注入画布语义状态包、8 把工作台工具 ReAct 决策与严格会话隔离."""
         norm_sym, _ = normalize_symbol(req.symbol)
-        if not req.attachments and is_structure_replay_intent(req.message):
-            _, bars = _load_resampled_bars(norm_sym, req.timeframe)
+        _, bars = _load_resampled_bars(norm_sym, req.timeframe)
+
+        # 兼容 Stage 03 纯结构复盘专用测试路径（无附件、无拖线差量、且显式命中结构复盘关键词）
+        if not req.attachments and not req.action_deltas and is_structure_replay_intent(req.message):
             return _build_replay_streaming_response(
                 norm_sym=norm_sym,
                 tf=req.timeframe,
@@ -637,15 +876,25 @@ def create_app(
             expected_symbol=norm_sym,
             user_query=req.message,
         )
+
+        ws_ctx = req.workspace_context or {}
+        overlay_map: dict[str, list[dict[str, Any]]] = {}
+        for ov_sym in (ws_ctx.get("compareSymbols") or [])[:4]:
+            try:
+                ov_norm, ov_bars = _load_resampled_bars(str(ov_sym), req.timeframe)
+                overlay_map[ov_norm] = ov_bars
+            except Exception:
+                continue
+
         anchor = {
             "symbol": norm_sym,
             "timeframe": req.timeframe,
-            "bar_time": req.selected_pin.get("bar_time", "") if req.selected_pin else "",
+            "bar_time": req.selected_pin.get("bar_time", "") if req.selected_pin else (bars[-1]["time"] if bars else ""),
             "pin_id": req.selected_pin.get("id", "") if req.selected_pin else "",
         }
         att_names = [str(a.get("name") or "附件") for a in req.attachments if a.get("data_url")]
-        att_prefix = f"[📎 {', '.join(att_names)}] " if att_names else ""
-        persisted_msg = f"{att_prefix}{req.message}".strip() or "[📎 上传多模态附件]"
+        att_prefix = f"[附件: {', '.join(att_names)}] " if att_names else ""
+        persisted_msg = f"{att_prefix}{req.message}".strip() or "[上传多模态附件]"
         append_thread_message(
             active_db,
             req.thread_id,
@@ -655,33 +904,72 @@ def create_app(
             suggested_title=(req.message.strip() or f"附件解读: {att_names[0]}" if att_names else "新对话")[:22],
         )
 
+        def _overlay_summarizer(ov_syms: list[str]) -> list[dict[str, Any]]:
+            ov_sub_map: dict[str, list[dict[str, Any]]] = {}
+            for s_item in ov_syms[:4]:
+                try:
+                    n_s, b_s = _load_resampled_bars(s_item, req.timeframe)
+                    ov_sub_map[n_s] = b_s
+                except Exception:
+                    continue
+            if not ov_sub_map:
+                return []
+            aligned = build_normalized_overlays(norm_sym, bars[-68:], ov_sub_map)
+            return [
+                {
+                    "symbol": ov["symbol"],
+                    "period_return_pct": ov["period_return_pct"],
+                    "alpha_vs_primary_pct": ov["alpha_vs_primary_pct"],
+                    "corr_with_primary": ov["corr_with_primary"],
+                }
+                for ov in aligned.get("overlays", [])
+            ]
+
         llm_cfg = load_llm_config(active_db, include_raw_key=True)
-        event_iter = stream_isolated_followup(
+        event_iter = stream_desk_copilot(
+            db_path=active_db,
             symbol=norm_sym,
             timeframe=req.timeframe,
             sheet_name=req.sheet_name,
+            bars=bars,
             user_query=req.message,
             isolated_history=isolated_hist,
             bridged_sheets=bridged,
-            selected_pin=req.selected_pin,
             llm_cfg=llm_cfg,
+            live_session=ws_ctx.get("liveSession"),
+            workspace_context=ws_ctx,
+            overlay_bars_map=overlay_map or None,
+            selected_pin=req.selected_pin,
+            action_deltas=req.action_deltas,
             attachments=req.attachments,
+            sheet_id=req.sheet_id,
+            thread_id=req.thread_id,
+            overlay_summarizer=_overlay_summarizer,
             transport=llm_transport,
         )
 
         def _sse_generator() -> Iterator[str]:
             collected: list[str] = []
+            saved_drawings: list[dict[str, Any]] = []
+            reply_anchor: dict[str, Any] = dict(anchor)
             for packet in event_iter:
-                if packet["event"] == "token":
+                if packet["event"] == "canvas_action" and packet["data"].get("primitive"):
+                    saved_drawings.append(packet["data"]["primitive"])
+                elif packet["event"] == "replay_plan":
+                    reply_anchor["replay_steps"] = packet["data"].get("steps", [])
+                    reply_anchor["snapshot_id"] = packet["data"].get("snapshot_id", "")
+                elif packet["event"] == "token":
                     collected.append(packet["data"].get("text", ""))
                 yield format_sse_event(packet["event"], packet["data"])
+            if saved_drawings:
+                reply_anchor["aiDrawings"] = saved_drawings
             if collected:
                 append_thread_message(
                     active_db,
                     req.thread_id,
                     role="assistant",
                     content="".join(collected),
-                    anchor=anchor,
+                    anchor=reply_anchor,
                 )
 
         return StreamingResponse(

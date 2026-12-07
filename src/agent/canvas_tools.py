@@ -9,9 +9,11 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Callable
 
+from engine.risk_calc import evaluate_interactive_risk_lines
 from engine.structure_detector import calc_measured_move_levels
+from providers.us_equity import get_symbol_meta, normalize_symbol
 
 CANVAS_TOOLS_SCHEMA: list[dict[str, Any]] = [
     {
@@ -139,6 +141,90 @@ CANVAS_TOOLS_SCHEMA: list[dict[str, Any]] = [
                     "step_index": {"type": "integer", "description": "所属分步讲解序号 (1 / 2 / 3)"},
                 },
                 "required": ["id", "bar_time", "direction", "text"],
+            },
+        },
+    },
+]
+
+DESK_TOOLS_SCHEMA: list[dict[str, Any]] = [
+    *CANVAS_TOOLS_SCHEMA,
+    {
+        "type": "function",
+        "function": {
+            "name": "overlay_compare_series",
+            "description": "工作台工具：在不破坏当前底图走势的前提下，同图叠加最多 4 只对比股票/ETF/加密（自动切换可视起点 0.00% 收益率同轴对比），或清除对比。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "symbols": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "要叠加的标的列表，如 ['AMD', 'QQQ']",
+                    },
+                    "clear": {"type": "boolean", "description": "设为 true 则清空全部同图对比标的"},
+                },
+                "required": [],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "set_workspace_grid",
+            "description": "工作台工具：将画布切换为单图 (1x1)、双图 (1x2) 或四宫格 (2x2)，支持预设「当前股四周期共振」或「同业四股对比」。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "layout": {"type": "string", "enum": ["1x1", "1x2", "2x2"], "description": "分屏布局"},
+                    "preset": {
+                        "type": "string",
+                        "enum": ["", "four_timeframes", "peer_leaders"],
+                        "description": "快捷预设：four_timeframes 自动排当前股 1D/1W/1M/1Q；peer_leaders 排同业核心股",
+                    },
+                    "panes": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "symbol": {"type": "string"},
+                                "timeframe": {"type": "string", "enum": ["1D", "1W", "1M", "1Q"]},
+                            },
+                        },
+                        "description": "自定义子图列表，每项含 symbol 与 timeframe",
+                    },
+                },
+                "required": ["layout"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "set_risk_plan_lines",
+            "description": "工作台工具：在画布上设置或调整『入场 / 止损 / 止盈』三条交互式风控线，返回 Python 精确计算的盈亏比 R 与 ATR 倍数。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "entry_price": {"type": "number", "description": "参考入场价格"},
+                    "stop_price": {"type": "number", "description": "参考止损价格"},
+                    "target_price": {"type": "number", "description": "参考止盈目标价格"},
+                    "enabled": {"type": "boolean", "description": "是否开启显示风控三线，默认 true"},
+                },
+                "required": ["entry_price", "stop_price", "target_price"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "clear_or_toggle_replay_layer",
+            "description": "工作台工具：在不影响底图行情与用户风控线的前提下，清空或显隐 AI 复盘画笔图层。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["clear", "hide", "show"], "description": "clear 清空 / hide 隐藏 / show 显示"},
+                },
+                "required": ["action"],
             },
         },
     },
@@ -308,6 +394,128 @@ def execute_canvas_tool(
         return {"ok": True, "drawing_id": prim["id"], "bar_time": b_time, "price": snapped_price}, prim
 
     return {"ok": False, "error": f"未知画笔工具: {tool_name}"}, None
+
+
+def execute_desk_tool(
+    tool_name: str,
+    args: dict[str, Any],
+    caliper: dict[str, Any],
+    bars: list[dict[str, Any]],
+    drawings: list[dict[str, Any]],
+    *,
+    symbol: str = "US:NVDA",
+    timeframe: str = "1D",
+    overlay_summarizer: Callable[[list[str]], list[dict[str, Any]]] | None = None,
+) -> tuple[dict[str, Any], dict[str, Any] | None, dict[str, Any] | None]:
+    """执行全工作台工具：返回 (tool observation 字典, 新增几何画笔或None, 工作台布局动作或None)."""
+    if tool_name == "overlay_compare_series":
+        clear_all = bool(args.get("clear", False))
+        if clear_all:
+            action = {"type": "overlay_compare", "symbols": [], "clear": True}
+            return {"ok": True, "action": "cleared_overlays", "symbols": []}, None, action
+
+        raw_list = args.get("symbols") or []
+        norm_list: list[str] = []
+        primary_norm, _ = normalize_symbol(symbol)
+        for item in raw_list:
+            ns, _ = normalize_symbol(str(item))
+            if ns and ns != primary_norm and ns not in norm_list:
+                norm_list.append(ns)
+            if len(norm_list) >= 4:
+                break
+        metrics = overlay_summarizer(norm_list) if (overlay_summarizer and norm_list) else []
+        action = {"type": "overlay_compare", "symbols": norm_list, "clear": False}
+        return {
+            "ok": True,
+            "primary_symbol": primary_norm,
+            "overlay_symbols": norm_list,
+            "normalized_mode": "0_pct_anchored",
+            "metrics": metrics,
+        }, None, action
+
+    if tool_name == "set_workspace_grid":
+        layout = str(args.get("layout") or "2x2")
+        if layout not in ("1x1", "1x2", "2x2"):
+            layout = "2x2"
+        preset = str(args.get("preset") or "")
+        primary_norm, primary_tk = normalize_symbol(symbol)
+        panes_out: list[dict[str, Any]] = []
+
+        if layout == "1x1":
+            panes_out = [{"symbol": primary_norm, "timeframe": timeframe}]
+        elif preset == "four_timeframes":
+            panes_out = [
+                {"symbol": primary_norm, "timeframe": tf}
+                for tf in ("1D", "1W", "1M", "1Q")
+            ][: (2 if layout == "1x2" else 4)]
+        elif preset == "peer_leaders":
+            if primary_norm.startswith("OKX:"):
+                peers = [primary_norm, "OKX:BTC-USDT", "OKX:ETH-USDT", "OKX:SOL-USDT"]
+            elif primary_tk in ("NVDA", "AMD", "AVGO", "TSM", "MU"):
+                peers = [primary_norm, "US:AMD", "US:AVGO", "US:QQQ"]
+            else:
+                peers = [primary_norm, "US:NVDA", "US:SPY", "US:QQQ"]
+            dedup: list[str] = []
+            for p in peers:
+                if p not in dedup:
+                    dedup.append(p)
+            for p in ("US:AAPL", "US:MSFT", "US:SPY", "US:QQQ"):
+                if len(dedup) >= 4:
+                    break
+                if p not in dedup:
+                    dedup.append(p)
+            panes_out = [{"symbol": sym, "timeframe": timeframe} for sym in dedup[: (2 if layout == "1x2" else 4)]]
+        else:
+            raw_panes = args.get("panes") or []
+            for p in raw_panes[: (2 if layout == "1x2" else 4)]:
+                ns, _ = normalize_symbol(str(p.get("symbol") or primary_norm))
+                tf = str(p.get("timeframe") or timeframe)
+                if tf not in ("1D", "1W", "1M", "1Q"):
+                    tf = timeframe
+                panes_out.append({"symbol": ns or primary_norm, "timeframe": tf})
+            if not panes_out:
+                tfs = ("1D", "1W", "1M", "1Q")
+                target_n = 2 if layout == "1x2" else 4
+                panes_out = [{"symbol": primary_norm, "timeframe": tfs[k]} for k in range(target_n)]
+
+        for p in panes_out:
+            p["meta"] = get_symbol_meta(p["symbol"])
+        action = {"type": "set_grid", "layout": layout, "panes": panes_out, "sync_crosshair": True}
+        return {"ok": True, "layout": layout, "panes": panes_out}, None, action
+
+    if tool_name == "set_risk_plan_lines":
+        enabled = bool(args.get("enabled", True))
+        try:
+            entry_p = float(args["entry_price"])
+            stop_p = float(args["stop_price"])
+            target_p = float(args["target_price"])
+        except (KeyError, TypeError, ValueError):
+            return {"ok": False, "error": "缺少有效的 entry_price / stop_price / target_price 数值"}, None, None
+        eval_res = evaluate_interactive_risk_lines(bars, entry_p, stop_p, target_p)
+        if not eval_res.get("ok"):
+            return eval_res, None, None
+        action = {
+            "type": "set_risk_plan",
+            "risk_plan": {
+                "enabled": enabled,
+                "entry": eval_res["entry_price"],
+                "stop": eval_res["stop_price"],
+                "target": eval_res["target_price"],
+                "eval": eval_res,
+            },
+        }
+        return eval_res, None, action
+
+    if tool_name == "clear_or_toggle_replay_layer":
+        act = str(args.get("action") or "clear")
+        if act not in ("clear", "hide", "show"):
+            act = "clear"
+        if act == "clear":
+            drawings.clear()
+        return {"ok": True, "action": act}, None, {"type": "replay_layer_visibility", "action": act}
+
+    obs, prim = execute_canvas_tool(tool_name, args, caliper, bars, drawings)
+    return obs, prim, None
 
 
 def build_deterministic_tool_calls_from_caliper(caliper: dict[str, Any]) -> list[dict[str, Any]]:

@@ -46,22 +46,43 @@ def detect_swing_points(
     left_span: int = 3,
     right_span: int = 3,
 ) -> dict[str, list[dict[str, Any]]]:
-    """扫描 K 线序列，提取严格高于/低于左右邻居的真实针尖波峰 (H1, H2...) 与波谷 (L1, L2...).
+    """扫描 K 线序列，提取严格高于/低于左右邻居的真实针尖波峰 (H1, H2...) 与波谷 (L1, L2...)."""
+    if left_span < 1 or right_span < 1 or len(bars) < left_span + right_span + 1:
+        return {"swing_highs": [], "swing_lows": []}
 
-    🔗 全链路位置：
-      网页点击『📐 拐点几何卡尺』或右侧发起结构复盘 -> build_structure_caliper() 调用我 -> 返回精确拐点供 Agent 2.0 选用。
+    swing_highs: list[dict[str, Any]] = []
+    swing_lows: list[dict[str, Any]] = []
 
-    📋 函数契约（只看签名与测试，从零独立实现整个函数）：
-      - 输入：按时间升序的 K 线列表 bars，以及左右各观察的邻居根数 left_span=3, right_span=3；
-      - 输出：{"swing_highs": [...], "swing_lows": [...]}（拐点字典可直接调用上方 make_swing_point(...) 生成）。
+    for i in range(left_span, len(bars) - right_span):
+        neighbors = [*bars[i - left_span : i], *bars[i + 1 : i + 1 + right_span]]
+        cur_high = float(bars[i]["high"])
+        cur_low = float(bars[i]["low"])
+        confirmed_time = str(bars[i + right_span]["time"])
 
-    🧭 挖空四选三自检清单（写前先在白纸设计好）：
-      1. [边界判断] 若 bars 长度不足以凑齐「左 left_span + 自己 1 根 + 右 right_span」，返回什么空结构？哪些下标区间才允许作为候选中心点？
-      2. [数据结构] 为什么要按顺序分别塞进 swing_highs 与 swing_lows 两个列表，并在外层包成字典返回？
-      3. [未来函数契约] 为什么邻居窗口不能包含第 i 根自己？confirmed_time 应当取右侧第几根邻居的时间才不会偷看未来？
-      4. [极端行情] 若同一根超长上下影线既高于左右最高又低于左右最低，分支怎么写才不会漏掉其中一个？
-    """
-    raise NotImplementedError("Stage 03 · Step 3.1 盲写挑战：请只看签名与测试，从零实现 detect_swing_points() 完整函数")
+        if cur_high > max(float(b["high"]) for b in neighbors):
+            swing_highs.append(
+                make_swing_point(
+                    prefix="H",
+                    seq=len(swing_highs) + 1,
+                    bar_index=i,
+                    bar_time=str(bars[i]["time"]),
+                    price=cur_high,
+                    confirmed_time=confirmed_time,
+                )
+            )
+        if cur_low < min(float(b["low"]) for b in neighbors):
+            swing_lows.append(
+                make_swing_point(
+                    prefix="L",
+                    seq=len(swing_lows) + 1,
+                    bar_index=i,
+                    bar_time=str(bars[i]["time"]),
+                    price=cur_low,
+                    confirmed_time=confirmed_time,
+                )
+            )
+
+    return {"swing_highs": swing_highs, "swing_lows": swing_lows}
 
 
 # =====================================================================
@@ -374,18 +395,32 @@ def find_trendline_divergence(
     ai_line: dict[str, Any],
     user_line: dict[str, Any],
 ) -> dict[str, Any] | None:
-    """遍历 K 线收盘价，找出 AI 原趋势线与用户手调灰虚线首次产生『跌破 vs 未跌破』分歧的那根 K 线.
+    """遍历 K 线收盘价，找出 AI 原趋势线与用户手调灰虚线首次产生『跌破 vs 未跌破』分歧的那根 K 线."""
+    if not bars:
+        return None
+    ai_p1 = ai_line.get("p1") or {}
+    ai_p2 = ai_line.get("p2") or {}
+    u_p1 = user_line.get("p1") or {}
+    u_p2 = user_line.get("p2") or {}
 
-    🔗 全链路位置：
-      左图拖拽 AI 蓝支撑线锚点松手 -> POST /api/canvas/fork-trendline 调用我 -> 输出首次分歧 K 线供前端标红与一键跳转（0 Token）。
+    idx_by_time = {str(b["time"]): idx for idx, b in enumerate(bars)}
+    needed_times = [ai_p1.get("time"), ai_p2.get("time"), u_p1.get("time"), u_p2.get("time")]
+    if any(not t or str(t) not in idx_by_time for t in needed_times):
+        return None
 
-    📋 函数契约（只看签名与测试，从零独立实现整个函数）：
-      - 输入：升序 K 线 bars，ai_line / user_line（各含 "p1": {"time", "price"}, "p2": {"time", "price"}）；
-      - 输出：找到首次分歧时调用 build_divergence_report(...) 返回报告字典；若无分歧或边界缺失则返回 None。
+    ai_i1 = idx_by_time[str(ai_p1["time"])]
+    ai_i2 = idx_by_time[str(ai_p2["time"])]
+    u_i1 = idx_by_time[str(u_p1["time"])]
+    u_i2 = idx_by_time[str(u_p2["time"])]
 
-    🧭 挖空四选三自检清单（写前先在白纸设计好）：
-      1. [边界与降级] bars 为空，或两条线的任意端点日期不在 bars 中时如何安全返回 None？
-      2. [数据结构] 如何把 bars 的日期映射成下标，避免每次找 p1/p2 都 O(N) 扫全表？
-      3. [扫描区间与契约] 应当从哪一根 K 线下标开始向右扫描？为什么用 (close < ai_val) != (close < user_val) 同时覆盖“AI破用户未破”与“用户破AI未破”？
-    """
-    raise NotImplementedError("Stage 03 · Step 3.3 盲写挑战：请只看签名与测试，从零实现 find_trendline_divergence() 完整函数")
+    ai_pr1, ai_pr2 = float(ai_p1["price"]), float(ai_p2["price"])
+    u_pr1, u_pr2 = float(u_p1["price"]), float(u_p2["price"])
+
+    start_idx = max(min(ai_i2, u_i2), max(ai_i1, u_i1))
+    for i in range(start_idx, len(bars)):
+        close_p = float(bars[i]["close"])
+        ai_val = line_price_at_index(ai_i1, ai_pr1, ai_i2, ai_pr2, i)
+        user_val = line_price_at_index(u_i1, u_pr1, u_i2, u_pr2, i)
+        if (close_p < ai_val) != (close_p < user_val):
+            return build_divergence_report(bars[i], i, close_p, ai_val, user_val)
+    return None

@@ -27,6 +27,7 @@ import urllib.request
 from zoneinfo import ZoneInfo
 
 from engine.resampler import load_daily_csv
+from providers.crypto_market import PAIRS as OKX_PAIRS, is_supported_okx_pair
 from storage.bars_store import US_MARKET_HOLIDAYS
 
 BarDict = dict[str, Any]
@@ -62,8 +63,17 @@ US_EQUITY_CATALOG: list[dict[str, Any]] = [
     {"ticker": "ARM", "name_zh": "Arm", "name_en": "Arm Holdings", "color": "#0091bd", "aliases": ("arm",)},
     {"ticker": "BABA", "name_zh": "阿里巴巴", "name_en": "Alibaba Group", "color": "#ff6a00", "aliases": ("alibaba", "阿里巴巴", "阿里")},
     {"ticker": "PDD", "name_zh": "拼多多", "name_en": "PDD Holdings", "color": "#e02e24", "aliases": ("pinduoduo", "temu", "拼多多")},
-    {"ticker": "SPY", "name_zh": "标普500ETF", "name_en": "SPDR S&P 500 ETF", "color": "#10b981", "aliases": ("sp500", "标普500", "标普")},
-    {"ticker": "QQQ", "name_zh": "纳指100ETF", "name_en": "Invesco QQQ Trust", "color": "#8b5cf6", "aliases": ("nasdaq100", "纳斯达克", "纳指")},
+    {"ticker": "SPY", "name_zh": "标普500ETF", "name_en": "SPDR S&P 500 ETF", "color": "#10b981", "aliases": ("sp500", "标普500", "标普"), "is_etf": True},
+    {"ticker": "QQQ", "name_zh": "纳指100ETF", "name_en": "Invesco QQQ Trust", "color": "#8b5cf6", "aliases": ("nasdaq100", "纳斯达克", "纳指"), "is_etf": True},
+]
+
+CRYPTO_CATALOG: list[dict[str, Any]] = [
+    {"ticker": "BTC-USDT", "name_zh": "比特币", "name_en": "Bitcoin Spot", "color": "#f7931a", "aliases": ("btc", "bitcoin", "比特币", "大饼")},
+    {"ticker": "ETH-USDT", "name_zh": "以太坊", "name_en": "Ethereum Spot", "color": "#627eea", "aliases": ("eth", "ethereum", "以太坊")},
+    {"ticker": "SOL-USDT", "name_zh": "Solana", "name_en": "Solana Spot", "color": "#14f195", "aliases": ("sol", "solana", "索拉纳")},
+    {"ticker": "XNVDA-USDT", "name_zh": "英伟达代币", "name_en": "NVIDIA Tokenized Stock", "color": "#76b900", "aliases": ("xnvda",)},
+    {"ticker": "XAAPL-USDT", "name_zh": "苹果代币", "name_en": "Apple Tokenized Stock", "color": "#94a3b8", "aliases": ("xaapl",)},
+    {"ticker": "XTSLA-USDT", "name_zh": "特斯拉代币", "name_en": "Tesla Tokenized Stock", "color": "#e31937", "aliases": ("xtsla",)},
 ]
 
 _ALIAS_TO_META: dict[str, dict[str, Any]] = {}
@@ -76,13 +86,29 @@ for _item in US_EQUITY_CATALOG:
     for _al in _item["aliases"]:
         _ALIAS_TO_META[_al.lower()] = _item
 
+_CRYPTO_ALIAS_TO_META: dict[str, dict[str, Any]] = {}
+for _item in CRYPTO_CATALOG:
+    _t = _item["ticker"].lower()
+    _CRYPTO_ALIAS_TO_META[_t] = _item
+    _CRYPTO_ALIAS_TO_META[f"okx:{_t}"] = _item
+    _CRYPTO_ALIAS_TO_META[_item["name_zh"].lower()] = _item
+    _CRYPTO_ALIAS_TO_META[_item["name_en"].lower()] = _item
+    for _al in _item["aliases"]:
+        _CRYPTO_ALIAS_TO_META[_al.lower()] = _item
+
 
 def normalize_symbol(symbol: str) -> tuple[str, str]:
-    """统一标的标识：支持 'NVDA' / 'nvda' / '英伟达' / 'Nvidia' / 'US:NVDA' 及空白新标签页 ''."""
+    """统一标的标识：支持美股简称 ('NVDA'/'英伟达') 及 OKX 现货/股票代币 ('BTC-USDT'/'比特币')."""
     raw = (symbol or "").strip()
     if not raw:
         return "", ""
     low = raw.lower()
+    if low in _CRYPTO_ALIAS_TO_META:
+        tk = _CRYPTO_ALIAS_TO_META[low]["ticker"]
+        return f"OKX:{tk}", tk
+    if is_supported_okx_pair(raw):
+        tk = raw.upper().removeprefix("OKX:").strip()
+        return f"OKX:{tk}", tk
     if low in _ALIAS_TO_META:
         tk = _ALIAS_TO_META[low]["ticker"]
         return f"US:{tk}", tk
@@ -94,17 +120,77 @@ def normalize_symbol(symbol: str) -> tuple[str, str]:
     clean = raw.upper()
     if ":" in clean:
         market, ticker = clean.split(":", 1)
-        tk_low = ticker.strip().lower()
+        tk_clean = ticker.strip()
+        tk_low = tk_clean.lower()
+        if market == "OKX" or is_supported_okx_pair(tk_clean):
+            return f"OKX:{tk_clean}", tk_clean
         if tk_low in _ALIAS_TO_META:
             tk = _ALIAS_TO_META[tk_low]["ticker"]
             return f"{market}:{tk}", tk
-        return f"{market}:{ticker.strip()}", ticker.strip()
+        return f"{market}:{tk_clean}", tk_clean
     return f"US:{clean}", clean
 
 
-def get_symbol_meta(symbol: str) -> dict[str, str]:
-    """返回标的展示元数据（代码、中英文名称与真实券商级圆形公司 Logo 地址）."""
+def get_asset_profile(symbol: str) -> dict[str, Any]:
+    """根据资产类别返回严谨的市场语言口径、货币单位与防误导展示策略."""
     norm_sym, ticker = normalize_symbol(symbol)
+    if not norm_sym:
+        return {
+            "symbol": "",
+            "ticker": "",
+            "market": "",
+            "asset_class": "empty",
+            "currency": "USD",
+            "show_adj_label": False,
+            "adj_label": "",
+            "price_noun": "价格",
+            "volume_unit": "shares",
+            "volume_unit_zh": "股",
+            "monogram": "--",
+            "brand_color": "#64748b",
+        }
+    is_okx = norm_sym.startswith("OKX:")
+    if is_okx:
+        is_tokenized = ticker.startswith("X") and "-USDT" in ticker
+        hit = _CRYPTO_ALIAS_TO_META.get(ticker.lower()) or {}
+        base_code = ticker.split("-", 1)[0][:2]
+        return {
+            "symbol": norm_sym,
+            "ticker": ticker,
+            "market": "OKX",
+            "asset_class": "tokenized_stock" if is_tokenized else "crypto_spot",
+            "currency": "USDT",
+            "show_adj_label": False,
+            "adj_label": "现货实时",
+            "price_noun": "价格",
+            "volume_unit": "USDT",
+            "volume_unit_zh": "USDT",
+            "monogram": base_code,
+            "brand_color": hit.get("color", "#f59e0b"),
+        }
+
+    hit = _ALIAS_TO_META.get(ticker.lower()) or {}
+    is_etf = bool(hit.get("is_etf")) or ticker in {"SPY", "QQQ", "IWM", "DIA", "XLK", "SOXX"}
+    return {
+        "symbol": norm_sym,
+        "ticker": ticker,
+        "market": "US",
+        "asset_class": "etf" if is_etf else "us_equity",
+        "currency": "USD",
+        "show_adj_label": not is_etf,
+        "adj_label": "基金净值" if is_etf else "前复权",
+        "price_noun": "净值" if is_etf else "股价",
+        "volume_unit": "shares",
+        "volume_unit_zh": "股",
+        "monogram": ticker[:2],
+        "brand_color": hit.get("color", "#3b82f6"),
+    }
+
+
+def get_symbol_meta(symbol: str) -> dict[str, Any]:
+    """返回标的展示元数据（代码、中英文名称、资产画像与公司 Logo/SVG 双字母兜底）."""
+    norm_sym, ticker = normalize_symbol(symbol)
+    profile = get_asset_profile(symbol)
     if not norm_sym:
         return {
             "symbol": "",
@@ -113,7 +199,27 @@ def get_symbol_meta(symbol: str) -> dict[str, str]:
             "name_en": "",
             "logo_url": "",
             "logo_fallback": "",
+            "brand_color": "#64748b",
+            "monogram": "--",
+            "asset_class": "empty",
         }
+    if norm_sym.startswith("OKX:"):
+        hit = _CRYPTO_ALIAS_TO_META.get(ticker.lower())
+        pair_meta = OKX_PAIRS.get(ticker)
+        name_zh = (hit["name_zh"] if hit else (pair_meta[0] if pair_meta else ticker))
+        name_en = (hit["name_en"] if hit else (pair_meta[1] if pair_meta else f"{ticker} Spot"))
+        return {
+            "symbol": norm_sym,
+            "ticker": ticker,
+            "name_zh": name_zh,
+            "name_en": name_en,
+            "logo_url": "",
+            "logo_fallback": "",
+            "brand_color": profile["brand_color"],
+            "monogram": profile["monogram"],
+            "asset_class": profile["asset_class"],
+        }
+
     logo_primary = f"https://assets.parqet.com/logos/symbol/{ticker}?format=png"
     logo_backup = f"https://financialmodelingprep.com/image-stock/{ticker}.png"
     hit = _ALIAS_TO_META.get(ticker.lower())
@@ -125,6 +231,9 @@ def get_symbol_meta(symbol: str) -> dict[str, str]:
             "name_en": hit["name_en"],
             "logo_url": logo_primary,
             "logo_fallback": logo_backup,
+            "brand_color": profile["brand_color"],
+            "monogram": profile["monogram"],
+            "asset_class": profile["asset_class"],
         }
     return {
         "symbol": norm_sym,
@@ -133,26 +242,33 @@ def get_symbol_meta(symbol: str) -> dict[str, str]:
         "name_en": f"{ticker}.US",
         "logo_url": logo_primary,
         "logo_fallback": logo_backup,
+        "brand_color": profile["brand_color"],
+        "monogram": profile["monogram"],
+        "asset_class": profile["asset_class"],
     }
 
 
-def search_symbols(query: str = "", limit: int = 8) -> list[dict[str, str]]:
-    """按代码、中文名、英文名搜索候选美股列表（若输入了词典外的合法美股代码，自动在末尾提供直达项）."""
+def search_symbols(query: str = "", limit: int = 8) -> list[dict[str, Any]]:
+    """按代码、中文名、英文名跨市场搜索候选美股、ETF 与加密现货列表."""
     q = (query or "").strip()
     if not q:
-        return [get_symbol_meta(item["ticker"]) for item in US_EQUITY_CATALOG[:limit]]
+        defaults = [get_symbol_meta(item["ticker"]) for item in US_EQUITY_CATALOG[: max(1, limit - 2)]]
+        defaults.extend(get_symbol_meta(item["ticker"]) for item in CRYPTO_CATALOG[:2])
+        return defaults[:limit]
     q_low = q.lower()
-    matches: list[dict[str, str]] = []
+    matches: list[dict[str, Any]] = []
     seen: set[str] = set()
-    for item in US_EQUITY_CATALOG:
+    for item in [*US_EQUITY_CATALOG, *CRYPTO_CATALOG]:
         haystack = [item["ticker"].lower(), item["name_zh"].lower(), item["name_en"].lower(), *item["aliases"]]
         if any(q_low in h for h in haystack):
             seen.add(item["ticker"])
             matches.append(get_symbol_meta(item["ticker"]))
             if len(matches) >= limit:
                 break
-    clean_upper = q.upper().replace("US:", "").strip()
-    if clean_upper.isalpha() and 1 <= len(clean_upper) <= 6 and clean_upper not in seen:
+    clean_upper = q.upper().replace("US:", "").replace("OKX:", "").strip()
+    if is_supported_okx_pair(clean_upper) and clean_upper not in seen:
+        matches.append(get_symbol_meta(f"OKX:{clean_upper}"))
+    elif clean_upper.isalpha() and 1 <= len(clean_upper) <= 6 and clean_upper not in seen:
         matches.append(get_symbol_meta(clean_upper))
     return matches[:limit]
 
@@ -243,9 +359,9 @@ def parse_yahoo_chart_payload(payload: dict[str, Any]) -> list[BarDict]:
 def fetch_daily_bars(
     symbol: str,
     sample_dir: Path | None = None,
-    prefer_offline: bool = True,
+    prefer_offline: bool = False,
 ) -> list[BarDict]:
-    """获取指定美股的日线序列（日常练习默认优先读本地真实样例，防断网或接口限流）."""
+    """获取指定美股的已收盘日线序列；联网环境下默认拉取最新真实日线，断网或指定 prefer_offline 时使用本地样例."""
     _, ticker = normalize_symbol(symbol)
     base_dir = sample_dir or DEFAULT_SAMPLE_DIR
     csv_file = base_dir / f"{ticker.lower()}_daily.csv"
@@ -254,10 +370,65 @@ def fetch_daily_bars(
         return load_daily_csv(csv_file)
 
     url = f"https://query1.finance.yahoo.com/v8/finance/chart/{ticker}?interval=1d&range=1y"
-    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-    with urllib.request.urlopen(req, timeout=10) as resp:
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (VisualizeStock/2.0)"})
+    try:
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+        bars = parse_yahoo_chart_payload(payload)
+        if bars:
+            return bars
+    except Exception:
+        if csv_file.exists():
+            return load_daily_csv(csv_file)
+        raise
+    return load_daily_csv(csv_file) if csv_file.exists() else []
+
+
+def fetch_us_intraday_and_quote(ticker: str, timeout: float = 6.0) -> dict[str, Any]:
+    """拉取美股盘中 5 分钟实时分时点（含盘前/常规/盘后/23-5夜盘），用于绘制右侧呼吸闪烁折线."""
+    clean_tk = ticker.upper().removeprefix("US:").strip()
+    url = f"https://query1.finance.yahoo.com/v8/finance/chart/{clean_tk}?interval=5m&range=1d&includePrePost=true"
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (VisualizeStock/2.0)"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
         payload = json.loads(resp.read().decode("utf-8"))
-    return parse_yahoo_chart_payload(payload)
+    result = (payload.get("chart") or {}).get("result", [{}])[0]
+    meta = result.get("meta") or {}
+    timestamps = result.get("timestamp") or []
+    quote = (result.get("indicators") or {}).get("quote", [{}])[0]
+    closes = quote.get("close") or []
+
+    intraday_points: list[dict[str, Any]] = []
+    for ts, c in zip(timestamps, closes):
+        if c is None:
+            continue
+        dt_et = datetime.fromtimestamp(int(ts), tz=NY_TZ)
+        intraday_points.append(
+            {
+                "ts": int(ts),
+                "time_label": dt_et.strftime("%m-%d %H:%M ET"),
+                "price": round(float(c), 2),
+            }
+        )
+
+    last_price = meta.get("regularMarketPrice") or (intraday_points[-1]["price"] if intraday_points else None)
+    if meta.get("postMarketPrice") and classify_us_session(time.time()) in ("after_hours", "night"):
+        last_price = meta["postMarketPrice"]
+    elif meta.get("preMarketPrice") and classify_us_session(time.time()) == "pre_market":
+        last_price = meta["preMarketPrice"]
+
+    prev_close = float(meta.get("chartPreviousClose") or meta.get("previousClose") or (intraday_points[0]["price"] if intraday_points else 0.0))
+    last_val = round(float(last_price), 2) if last_price is not None else 0.0
+    if last_val > 0 and intraday_points:
+        intraday_points[-1]["price"] = last_val
+    change_pct = round((last_val - prev_close) / prev_close * 100, 2) if prev_close > 0 and last_val > 0 else 0.0
+    return {
+        "last_price": last_val,
+        "prev_close": round(prev_close, 2),
+        "change_pct": change_pct,
+        "intraday_points": intraday_points[-120:],
+        "source": "yahoo_v8_live",
+        "updated_at": datetime.now(NY_TZ).strftime("%H:%M:%S ET"),
+    }
 
 
 # =====================================================================
