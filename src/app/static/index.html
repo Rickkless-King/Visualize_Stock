@@ -241,7 +241,7 @@
       symbol: 'US:NVDA', symbolMeta: {}, assetProfile: {}, tf: '1D',
       bars: [], pins: [], liveSession: {}, futureHorizon: { events: [], future_dates: [], source_mode: '' },
       dataSource: 'sqlite_cache', isOfflineFallback: false,
-      customVisibleCats: null, chartStyle: 'candle_live', chartStyleExplicit: false, maPeriods: [],
+      customVisibleCats: null, chartStyle: 'line_only', chartStyleExplicit: false, maPeriods: [],
       showAiLayer: true, compareSymbols: [], compareOverlays: null,
       layoutMode: '1x1', panes: [], activePaneIdx: 0, paneDataCache: {}, gridHoverTime: null,
       riskPlan: { enabled: false, entry: 0, stop: 0, target: 0, eval: null }, riskDragState: null, pendingDeltas: [],
@@ -579,9 +579,12 @@
 
       const st = sheet.state || {};
       state.customVisibleCats = st.customVisibleCats ?? null;
-      state.chartStyleExplicit = Boolean(st.chartStyleExplicit);
-      state.chartStyle = state.chartStyleExplicit ? (st.chartStyle || 'candle_live') : 'candle_live';
-      state.maPeriods = Array.isArray(st.maPeriods) ? st.maPeriods.map(Number).filter(Boolean) : [];
+      // UI 版本迁移：老工作表里存着 candle_live / MA(10,20)，用户要求默认纯折线且不勾均线，
+      // 因此 uiVersion 不匹配时一次性重置，之后仍尊重用户手动切换。
+      const upToDate = Number(st.uiVersion || 0) >= 3;
+      state.chartStyleExplicit = upToDate ? Boolean(st.chartStyleExplicit) : false;
+      state.chartStyle = (upToDate && state.chartStyleExplicit) ? (st.chartStyle || 'line_only') : 'line_only';
+      state.maPeriods = (upToDate && Array.isArray(st.maPeriods)) ? st.maPeriods.map(Number).filter(Boolean) : [];
       state.compareSymbols = Array.isArray(st.compareSymbols) ? st.compareSymbols : [];
       state.layoutMode = st.layoutMode || '1x1'; state.panes = Array.isArray(st.panes) ? st.panes : [];
       state.activePaneIdx = Number(st.activePaneIdx || 0);
@@ -616,7 +619,7 @@
       : {
           sheet_id: state.activeSheetId, name: state.activeSheetName, symbol: state.symbol, timeframe: state.tf,
           state: {
-            customVisibleCats: state.customVisibleCats, chartStyle: state.chartStyle, chartStyleExplicit: state.chartStyleExplicit,
+            uiVersion: 3, customVisibleCats: state.customVisibleCats, chartStyle: state.chartStyle, chartStyleExplicit: state.chartStyleExplicit,
             maPeriods: state.maPeriods, compareSymbols: state.compareSymbols, layoutMode: state.layoutMode, panes: state.panes,
             activePaneIdx: state.activePaneIdx, riskPlan: state.riskPlan, showAiLayer: state.showAiLayer,
             viewStart: state.viewStart, viewEnd: state.viewEnd, aiDrawings: state.aiDrawings,
@@ -1010,7 +1013,11 @@
       const ls = liveSession || {};
       if (ls.is_trading && ls.last_price > 0 && barEnd === bars.length - 1) {
         const xStart = xOf(bars.length - 1), yStart = yOf(bars[bars.length - 1].close);
-        const livePts = (ls.intraday_points && ls.intraday_points.length) ? ls.intraday_points : [{ price: ls.last_price }];
+        // 只画「已收盘锚点 → 当前价」一条直线。
+        // 曾经的写法是把最近 120 个 5 分钟点均匀塞进最后一根日线右侧一个槽位：
+        // 这会把整段盘后+夜盘横向压扁成密密麻麻一段，还会从周五收盘价起笔伪造出陡降，
+        // 形状与券商分时图必然对不上。宁可只给一条直线，也不画一条错的"分时"。
+        const livePts = [{ price: ls.last_price }];
         const xLiveEnd = isMain ? Math.min((g.canvas.width / (window.devicePixelRatio || 1)) - padR - 14, xOf(bars.length + 1.15)) : xOf(bars.length + 1.15);
         const liveCol = ls.last_price >= bars[bars.length - 1].close ? tc.up : tc.down;
 
@@ -1657,15 +1664,8 @@
       ta.style.height = 'auto';
       ta.style.height = `${Math.max(36, hl.offsetHeight)}px`;
       const wrap = $('composerEditorWrap'); wrap.scrollTop = wrap.scrollHeight;
-      if (urls.length) {
-        linkStrip.innerHTML = '';
-        urls.slice(0, 4).forEach(u => {
-          const a = document.createElement('a'); a.className = 'chat-url-link'; a.href = u; a.target = '_blank'; a.rel = 'noopener noreferrer';
-          let lbl = u; try { const pu = new URL(u); lbl = `${pu.hostname}${pu.pathname.slice(0, 18)}`; } catch (_) {}
-          a.innerHTML = `${ico('external')} <span>${escapeHtml(lbl)}</span>`; linkStrip.appendChild(a);
-        });
-        linkStrip.classList.add('visible');
-      } else { linkStrip.classList.remove('visible'); linkStrip.innerHTML = ''; }
+      // 网址只保留在输入框内的高亮文本里，不再额外生成框外链接条（用户明确要求）。
+      linkStrip.classList.remove('visible'); linkStrip.innerHTML = '';
     }
 
     function formatMessageHtml(text) {
@@ -1692,6 +1692,17 @@
       const meta = document.createElement('div'); meta.className = 'msg-meta';
       if (msg.metaText) meta.textContent = msg.metaText; else meta.style.display = 'none';
       div.appendChild(meta);
+      if (Array.isArray(msg.attachments) && msg.attachments.length) {
+        const strip = document.createElement('div'); strip.className = 'msg-attach-strip';
+        msg.attachments.forEach(att => {
+          if (!/^image\//.test(att.mime_type || '') || !att.data_url) return;
+          const img = document.createElement('img'); img.className = 'msg-attach-thumb'; img.src = att.data_url; img.alt = att.name || '';
+          img.addEventListener('mouseenter', () => showAttachmentPreview(att.data_url));
+          img.addEventListener('mouseleave', hideAttachmentPreview);
+          strip.appendChild(img);
+        });
+        if (strip.children.length) div.appendChild(strip);
+      }
       const body = document.createElement('div');
       div.appendChild(body);
       div._metaEl = meta; div._bodyEl = body;
@@ -1763,18 +1774,26 @@
     }
 
     // 增量式 SSE 流更新：rAF 合批，仅更新最后一条气泡 DOM，0 全量重建
-    async function consumeSseResponse(res, userEchoText, mediaAtts = []) {
+    async function consumeSseResponse(res, userEchoText, mediaAtts = [], opts = {}) {
       const myEpoch = state.threadEpoch, stream = $('chatStream');
       if (!res.ok) {
         const err = await res.json().catch(() => ({ detail: '请求失败' }));
-        state.messages.push({ role: 'assistant', content: err.detail || '请求失败' });
-        renderChatStream(); return;
+        const msg = err.detail || '请求失败';
+        if (opts.prepushed && opts.aiMsg) { opts.aiMsg.content = msg; opts.aiMsg.metaText = ''; renderChatStream(); }
+        else { state.messages.push({ role: 'assistant', content: msg }); renderChatStream(); }
+        return;
       }
-      const userDisp = mediaAtts.length ? `[附件: ${mediaAtts.map(a => a.name).join(', ')}] ${userEchoText}` : userEchoText;
-      state.messages.push({ role: 'user', content: userDisp });
-      const aiMsg = { role: 'assistant', content: '', metaText: '正在感知画布上下文...' };
-      state.messages.push(aiMsg);
-      renderChatStream();
+      let aiMsg;
+      if (opts.prepushed && opts.aiMsg) {
+        aiMsg = opts.aiMsg;              // 气泡已在发送瞬间画好，这里直接复用，避免二次重建导致闪烁
+        renderChatStream();
+      } else {
+        const userDisp = mediaAtts.length ? `[附件: ${mediaAtts.map(a => a.name).join(', ')}] ${userEchoText}` : userEchoText;
+        state.messages.push({ role: 'user', content: userDisp });
+        aiMsg = { role: 'assistant', content: '', metaText: '正在感知画布上下文...' };
+        state.messages.push(aiMsg);
+        renderChatStream();
+      }
       const activeBubble = stream.lastElementChild;
 
       let dirty = false, rafScheduled = false;
@@ -1830,6 +1849,20 @@
       if (state.copilotCollapsed) toggleCopilot(false);
       if (state.activeAbort) state.activeAbort.abort();
       const ctrl = new AbortController(); state.activeAbort = ctrl;
+
+      // 关键交互：先把用户这句话和占位气泡画出来，再发请求。
+      // 免费模型首 token 常要 3–10 秒，若等 fetch 返回才渲染，用户会以为对话被清空了。
+      const userDisp = mediaToSend.length
+        ? `[附件: ${mediaToSend.map(a => a.name).join(', ')}] ${clean}`
+        : (clean || '请解读上传附件');
+      const userMsg = { role: 'user', content: userDisp };
+      if (mediaToSend.length) userMsg.attachments = mediaToSend.slice();
+      state.messages.push(userMsg);
+      const preAi = { role: 'assistant', content: '', metaText: '正在思考…' };
+      state.messages.push(preAi);
+      renderChatStream();
+      { const se = $('chatStream'); if (se) se.scrollTop = se.scrollHeight; }
+
       try {
         const res = await fetch('/api/agent/chat-stream', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -1841,7 +1874,7 @@
           }),
           signal: ctrl.signal,
         });
-        await consumeSseResponse(res, clean || '请解读上传附件', mediaToSend);
+        await consumeSseResponse(res, clean || '请解读上传附件', mediaToSend, { prepushed: true, aiMsg: preAi });
       } catch (err) { if (err.name !== 'AbortError') console.error(err); }
     }
 
@@ -2066,12 +2099,36 @@
       }
     }
 
+    // 悬停预览：截图类附件不放大就看不清，鼠标移上去直接铺一层浮层。
+    let _attachPreviewEl = null;
+    function showAttachmentPreview(dataUrl) {
+      if (!dataUrl) return;
+      hideAttachmentPreview();
+      const box = document.createElement('div');
+      box.className = 'attach-preview';
+      const img = document.createElement('img'); img.src = dataUrl; box.appendChild(img);
+      document.body.appendChild(box);
+      _attachPreviewEl = box;
+    }
+    function hideAttachmentPreview() {
+      if (_attachPreviewEl) { _attachPreviewEl.remove(); _attachPreviewEl = null; }
+    }
+
     function renderAttachmentStrip() {
       const strip = $('attachStrip');
       if (!state.pendingAttachments.length) { strip.classList.remove('visible'); strip.innerHTML = ''; return; }
       strip.innerHTML = '';
       state.pendingAttachments.forEach((att, idx) => {
-        const chip = document.createElement('div'); chip.className = 'attach-chip'; chip.innerHTML = `<span>${escapeHtml(att.name)}</span>`;
+        const isImg = /^image\//.test(att.mime_type || '') && Boolean(att.data_url);
+        const chip = document.createElement('div'); chip.className = 'attach-chip';
+        chip.innerHTML = isImg
+          ? `<img class="attach-thumb" src="${att.data_url}" alt=""><span>${escapeHtml(att.name)}</span>`
+          : `<span>${escapeHtml(att.name)}</span>`;
+        if (isImg) {
+          chip.classList.add('has-thumb');
+          chip.addEventListener('mouseenter', () => showAttachmentPreview(att.data_url));
+          chip.addEventListener('mouseleave', hideAttachmentPreview);
+        }
         const rm = document.createElement('button'); rm.type = 'button'; rm.style.cssText = 'border:none;background:transparent;color:var(--text-muted);cursor:pointer;'; rm.innerHTML = ico('close');
         rm.onclick = () => { state.pendingAttachments.splice(idx, 1); renderAttachmentStrip(); };
         chip.appendChild(rm); strip.appendChild(chip);
