@@ -142,7 +142,6 @@
       <div class="copilot-head">
         <div style="font-weight:600;display:flex;align-items:center;gap:6px;">
           <span>Agent 协同台</span>
-          <span id="catalystSyncBadge" style="font-size:10.5px;color:var(--cyan);font-weight:500;"></span>
         </div>
         <div style="display:flex;gap:6px;align-items:center;">
           <button type="button" class="btn btn-sm" id="btnHistoryToggle" title="查看、搜索、重命名或删除历史对话"></button>
@@ -738,24 +737,19 @@
     }
 
     async function triggerDynamicCatalystRefresh(targetSym, targetTf, reqSeq) {
-      const badgeEl = $('catalystSyncBadge');
-      badgeEl.textContent = '催化更新中...';
       try {
         const res = await fetch('/api/catalysts/refresh', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ symbol: targetSym, timeframe: targetTf, force: false }),
         });
-        if (!res.ok || reqSeq !== state.barsReqSeq || targetSym !== state.symbol) { badgeEl.textContent = ''; return; }
+        if (!res.ok || reqSeq !== state.barsReqSeq || targetSym !== state.symbol) return;
         const data = await res.json();
         if (data.future_horizon) {
           state.futureHorizon = { ...data.future_horizon, source_mode: data.source_mode || 'agent_curated' };
-          badgeEl.textContent = `已定制 ${shortSym(targetSym)} 催化`;
           if (state.copilotCollapsed) requestBaseRender();
           if (state.drawerOpen && state.drawerMode === 'pin') renderDrawer();
         }
-      } catch (_) {
-        if (reqSeq === state.barsReqSeq) badgeEl.textContent = '';
-      }
+      } catch (_) {}
     }
 
     async function loadBars(resetZoom = true, savedStart = null, savedEnd = null) {
