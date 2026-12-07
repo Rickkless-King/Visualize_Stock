@@ -106,7 +106,7 @@
 
         <div class="new-tab-landing" id="newTabLanding">
           <div class="landing-brand">Visualize_Stock</div>
-          <div style="color:var(--text-secondary);font-size:13px;margin-top:-8px;">人和 AI 共执一笔的投研与风控办公桌 · 独立画布与零污染隔离会话</div>
+          <div style="color:var(--text-secondary);font-size:13px;margin-top:-8px;">你想要实现的，AI都能帮到你</div>
           <div class="landing-search-wrap" id="landingSearchWrap">
             <form class="landing-search-box" id="landingSearchForm">
               <span id="landingSearchIcon" style="color:var(--text-muted);"></span>
@@ -242,7 +242,7 @@
       symbol: 'US:NVDA', symbolMeta: {}, assetProfile: {}, tf: '1D',
       bars: [], pins: [], liveSession: {}, futureHorizon: { events: [], future_dates: [], source_mode: '' },
       dataSource: 'sqlite_cache', isOfflineFallback: false,
-      customVisibleCats: null, chartStyle: 'candle_live', chartStyleExplicit: false, maPeriods: [10, 20],
+      customVisibleCats: null, chartStyle: 'candle_live', chartStyleExplicit: false, maPeriods: [],
       showAiLayer: true, compareSymbols: [], compareOverlays: null,
       layoutMode: '1x1', panes: [], activePaneIdx: 0, paneDataCache: {}, gridHoverTime: null,
       riskPlan: { enabled: false, entry: 0, stop: 0, target: 0, eval: null }, riskDragState: null, pendingDeltas: [],
@@ -481,7 +481,30 @@
       $('chartControls').style.opacity = isBlank ? '0.35' : '1';
       $('chartControls').style.pointerEvents = isBlank ? 'none' : 'auto';
       if (isBlank) pulseMarker.style.display = 'none';
+      // 新开空标签时必须清空搜索框：否则上一个标的的残留输入会被带进新标签页。
+      if (isBlank) {
+        const inp = $('landingSearchInput');
+        if (inp) inp.value = '';
+        const menu = $('landingSuggestMenu');
+        if (menu) menu.classList.remove('open');
+      }
       updateOmniboxDisplay();
+    }
+
+    const DEFAULT_SHEET_TITLES = ['', '新标签页'];
+    // 标签页标题跟随标的：新标签页打开个股后自动改名为股票名称；用户手动重命名过的不再覆盖。
+    function autoNameActiveSheet() {
+      if (!state.symbol || !state.activeSheetId) return false;
+      const cur = String(state.activeSheetName || '').trim();
+      if (cur && !DEFAULT_SHEET_TITLES.includes(cur)) return false;
+      const meta = state.symbolMeta || {};
+      const name = String(meta.name_zh || meta.name_en || '').trim() || shortSym(state.symbol) || state.symbol;
+      if (!name || name === cur) return false;
+      state.activeSheetName = name;
+      const rec = (state.sheets || []).find(s => s.sheet_id === state.activeSheetId);
+      if (rec) rec.name = name;
+      renderSheetTabs();
+      return true;
     }
 
     // ================= 1. 多工作表标签与防竞态落盘 =================
@@ -559,7 +582,7 @@
       state.customVisibleCats = st.customVisibleCats ?? null;
       state.chartStyleExplicit = Boolean(st.chartStyleExplicit);
       state.chartStyle = state.chartStyleExplicit ? (st.chartStyle || 'candle_live') : 'candle_live';
-      state.maPeriods = Array.isArray(st.maPeriods) ? st.maPeriods.map(Number).filter(Boolean) : [10, 20];
+      state.maPeriods = Array.isArray(st.maPeriods) ? st.maPeriods.map(Number).filter(Boolean) : [];
       state.compareSymbols = Array.isArray(st.compareSymbols) ? st.compareSymbols : [];
       state.layoutMode = st.layoutMode || '1x1'; state.panes = Array.isArray(st.panes) ? st.panes : [];
       state.activePaneIdx = Number(st.activePaneIdx || 0);
@@ -770,6 +793,7 @@
       state.pins.forEach(p => { if (cnt[p.category] !== undefined) cnt[p.category] += 1; });
       $('cntE').textContent = cnt.E; $('cntS').textContent = cnt.S; $('cntD').textContent = cnt.D; $('cntBang').textContent = cnt['!'];
       renderLiveBanner();
+      if (autoNameActiveSheet()) schedulePersistSheet('');
 
       // 核心空间规则：Agent 打开时严格只看「过去+当下实时轨迹」；收折后才向右展示未来催化时间轴！
       const liveEnd = getLiveEndSlot();
