@@ -21,6 +21,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 import json
 from pathlib import Path
+import threading
 import time
 from typing import Any
 import urllib.request
@@ -390,8 +391,11 @@ CNBC_EXT_QUOTE_URL = (
     "?symbols={symbols}&requestMethod=itv&noform=1&partnerId=2&fund=1&exthrs=1&output=json"
 )
 _EXT_QUOTE_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
-# 在途报价走 2 秒短缓存：轮询要能看见跳动，但也不能每个请求都打上游。
-_EXT_QUOTE_TTL_SECONDS = 2.0
+# 在途报价缓存：TTL 内直接返回；超过 TTL 但未过 STALE 窗口则先返回旧值、后台刷新。
+# 为什么需要 STALE 窗口：Cloud Run 默认对空闲实例节流 CPU，后台枢纽线程可能拿不到
+# CPU，此时同步打上游会让每个 /api/bars 白等 2 秒；宁可给几秒前的真实价，也不阻塞。
+_EXT_QUOTE_TTL_SECONDS = 8.0
+_EXT_QUOTE_STALE_SECONDS = 180.0
 # 5 分钟分时序列走 30 秒长缓存：它本来就不是秒级数据，高频重拉只会被上游限流。
 _INTRADAY_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 _INTRADAY_TTL_SECONDS = 30.0
@@ -415,8 +419,13 @@ def fetch_us_extended_quote(ticker: str, timeout: float = 5.0) -> dict[str, Any]
     clean_tk = ticker.upper().removeprefix("US:").strip()
     now = time.monotonic()
     cached = _EXT_QUOTE_CACHE.get(clean_tk)
-    if cached and (now - cached[0]) < _EXT_QUOTE_TTL_SECONDS:
-        return dict(cached[1])
+    if cached:
+        age = now - cached[0]
+        if age < _EXT_QUOTE_TTL_SECONDS:
+            return dict(cached[1])
+        if age < _EXT_QUOTE_STALE_SECONDS:
+            threading.Thread(target=_refresh_ext_quote_bg, args=(clean_tk,), daemon=True).start()
+            return dict(cached[1])
 
     req = urllib.request.Request(
         CNBC_EXT_QUOTE_URL.format(symbols=clean_tk),
@@ -453,6 +462,14 @@ def fetch_us_extended_quote(ticker: str, timeout: float = 5.0) -> dict[str, Any]
         _EXT_QUOTE_CACHE.clear()
     _EXT_QUOTE_CACHE[clean_tk] = (time.monotonic(), dict(result))
     return result
+
+
+def _refresh_ext_quote_bg(ticker: str) -> None:
+    """后台刷新在途报价，失败静默（下次请求继续用旧值）."""
+    try:
+        fetch_us_extended_quote(ticker)
+    except Exception:
+        pass
 
 
 def fetch_us_intraday_and_quote(ticker: str, timeout: float = 6.0) -> dict[str, Any]:
