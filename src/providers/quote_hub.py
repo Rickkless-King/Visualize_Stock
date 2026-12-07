@@ -98,6 +98,9 @@ class QuoteHub:
         self._last_symbol_count = 0
         self._version = 0
         self._yf: dict[str, tuple[float, float]] = {}
+        self._record_enabled = os.getenv("RECORD_TICKS", "1") not in ("0", "false", "False")
+        self._pending_ticks: dict[str, float] = {}
+        self._last_tick_flush = 0.0
         self._yf_cycles = 0
         self._yf_thread: threading.Thread | None = None
 
@@ -280,6 +283,32 @@ class QuoteHub:
             self._last_success = time.monotonic()
             self._last_latency = latency
             self._last_symbol_count = len(merged)
+        self._accumulate_ticks(merged)
+
+    def _accumulate_ticks(self, quotes: dict[str, dict[str, Any]]) -> None:
+        """把本轮价格交给记录器（每 5 秒落盘一次，按分钟聚合）."""
+        if not self._record_enabled or not quotes:
+            return
+        now = time.monotonic()
+        with self._lock:
+            for sym, q in quotes.items():
+                px = q.get("last_price")
+                if not px:
+                    continue
+                prev = self._pending_ticks.get(sym)
+                if prev is None or abs(prev - float(px)) > 1e-9:
+                    self._pending_ticks[sym] = float(px)
+            if now - self._last_tick_flush < 5.0 or not self._pending_ticks:
+                return
+            batch = dict(self._pending_ticks)
+            self._pending_ticks.clear()
+            self._last_tick_flush = now
+        try:
+            from storage.tick_store import record_prices
+
+            record_prices(batch)
+        except Exception:
+            pass  # 记录失败绝不影响行情主链路
 
     def _fetch_chunk(self, symbols: list[str]) -> dict[str, dict[str, Any]]:
         url = _BATCH_URL.format(symbols="|".join(symbols))
