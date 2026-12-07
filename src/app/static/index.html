@@ -852,6 +852,40 @@
       renderLiveBanner();
     }, 1000);
 
+    // 需要保持实时价的标的集合：当前标的 + 所有标签页 + 四宫格子图。
+    function collectLiveSymbols() {
+      const syms = new Set();
+      if (state.symbol) syms.add(state.symbol);
+      (state.sheets || []).forEach(s => { if (s && s.symbol) syms.add(s.symbol); });
+      (state.panes || []).forEach(p => { if (p && p.symbol) syms.add(p.symbol); });
+      return [...syms];
+    }
+
+    // 1 秒节拍：只读服务端常驻报价快照（纯内存），刷新当前标的现价与涨跌幅。
+    setInterval(async () => {
+      if (document.visibilityState !== 'visible' || !state.symbol) return;
+      const syms = collectLiveSymbols();
+      if (!syms.length) return;
+      try {
+        const r = await fetch(`/api/market/ticks?symbols=${encodeURIComponent(syms.join(','))}`);
+        if (!r.ok) return;
+        const ticks = (await r.json()).ticks || {};
+        const t = ticks[state.symbol] || ticks[shortSym(state.symbol)];
+        if (!t || !t.last_price) return;
+        const prev = Number(state.liveSession.prev_close) || 0;
+        const next = Number(t.last_price);
+        if (prev > 0) {
+          state.liveSession = {
+            ...state.liveSession,
+            last_price: next,
+            change_pct: Math.round((next - prev) / prev * 10000) / 100,
+          };
+          renderLiveBanner();
+          if (state.layoutMode === '1x1') requestBaseRender();
+        }
+      } catch (_) {}
+    }, 1000);
+
     setInterval(async () => {
       if (document.visibilityState !== 'visible' || !state.symbol) return;
       const syms = new Set([state.symbol]);

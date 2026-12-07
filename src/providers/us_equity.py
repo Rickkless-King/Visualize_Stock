@@ -28,6 +28,7 @@ from zoneinfo import ZoneInfo
 
 from engine.resampler import load_daily_csv
 from providers.crypto_market import PAIRS as OKX_PAIRS, is_supported_okx_pair
+from providers.quote_hub import get_hub
 from storage.bars_store import US_MARKET_HOLIDAYS
 
 BarDict = dict[str, Any]
@@ -508,10 +509,22 @@ def fetch_us_intraday_and_quote(ticker: str, timeout: float = 6.0) -> dict[str, 
         )
 
     session_now = classify_us_session(time.time())
-    try:
-        extended = fetch_us_extended_quote(clean_tk)
-    except Exception:
-        extended = {}
+    # 先读常驻报价枢纽（后台每秒批量刷新，纯内存），未命中才回落到逐只请求。
+    hub_quote = get_hub().peek(clean_tk)
+    if hub_quote and hub_quote.get("last_price"):
+        extended = {
+            "last_price": hub_quote["last_price"],
+            "extended_last": hub_quote.get("extended_last"),
+            "regular_last": hub_quote.get("regular_last"),
+            "extended_type": hub_quote.get("extended_type", ""),
+            "extended_time": hub_quote.get("extended_time", ""),
+            "source": "quote_hub",
+        }
+    else:
+        try:
+            extended = fetch_us_extended_quote(clean_tk)
+        except Exception:
+            extended = {}
 
     ext_last = extended.get("extended_last") if extended.get("extended_type") else None
     reg_last = extended.get("regular_last")

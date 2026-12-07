@@ -1,0 +1,218 @@
+"""核心标的常驻批量报价枢纽（Quote Hub）.
+
+为什么需要它：
+    上游单次请求支持一次返回多只标的的报价，但如果每只标的各发一个请求，
+    45 只在 2 秒节拍下就是 45 次/2 秒，必然触发限流；而逐只同步等待又会让
+    首次切股卡 1–2 秒。这里用「一个后台线程 + 一次批量请求 + 内存快照」把
+    上游成本压到约 1 次/秒，前端读快照是纯内存操作（微秒级）。
+
+设计要点：
+    1. 批量：所有标的拼成一次请求，失败才退化为分片；
+    2. 常驻：与浏览器是否打开无关，后台线程持续刷新；
+    3. 零阻塞：读接口只读内存快照，永不等网络；
+    4. 自适应：出错指数退避，恢复后自动回到正常节拍。
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+import time
+from typing import Any, Iterable
+import urllib.request
+
+# 用户指定的核心观察池（去重后 45 只）
+WATCHLIST: tuple[str, ...] = (
+    "NVDA", "GTLB", "PANW", "CRWD", "SNOW", "DDOG", "MDB", "NET", "ESTC", "CVLT",
+    "NOW", "RBRK", "ANT", "PLTR", "SPY", "QQQ", "USO", "BE", "IREN", "NBIS",
+    "CRWV", "GEV", "OKLO", "AAPL", "VEEV", "AVGO", "META", "MSTR", "TEM", "KO",
+    "DRAM", "IGV", "MUU", "GFS", "ARM", "NOK", "CBRS", "ORCL", "DELL", "GLW",
+    "AMD", "XLV", "XLF", "LITE", "GOOG",
+)
+
+_BATCH_URL = (
+    "https://quote.cnbc.com/quote-html-webservice/restQuote/symbolType/symbol"
+    "?symbols={symbols}&requestMethod=itv&noform=1&partnerId=2&fund=1&exthrs=1&output=json"
+)
+_USER_AGENT = "Mozilla/5.0 (VisualizeStock/2.0 QuoteHub)"
+
+
+def _price(raw: Any) -> float | None:
+    try:
+        return float(str(raw).replace(",", "").replace("%", "").replace("+", "").strip())
+    except (TypeError, ValueError):
+        return None
+
+
+class QuoteHub:
+    """批量报价后台刷新器：一次请求覆盖全池，内存快照供读."""
+
+    def __init__(
+        self,
+        symbols: Iterable[str] = WATCHLIST,
+        *,
+        min_interval: float = 1.0,
+        timeout: float = 8.0,
+    ) -> None:
+        self._lock = threading.RLock()
+        self._snapshot: dict[str, dict[str, Any]] = {}
+        self._dynamic: set[str] = set()
+        self._base: list[str] = [s.upper() for s in symbols]
+        self._min_interval = min_interval
+        self._timeout = timeout
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._cycles = 0
+        self._errors = 0
+        self._last_success = 0.0
+        self._last_error = ""
+        self._last_latency = 0.0
+        self._last_symbol_count = 0
+
+    # ---------- 生命周期 ----------
+    def start(self) -> "QuoteHub":
+        with self._lock:
+            if self._thread and self._thread.is_alive():
+                return self
+            self._stop.clear()
+            self._thread = threading.Thread(target=self._loop, name="quote-hub", daemon=True)
+            self._thread.start()
+        return self
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    # ---------- 读取（纯内存，永不等网络）----------
+    def peek(self, ticker: str) -> dict[str, Any] | None:
+        t = ticker.upper().removeprefix("US:").strip()
+        with self._lock:
+            hit = self._snapshot.get(t)
+            return dict(hit) if hit else None
+
+    def peek_many(self, tickers: Iterable[str]) -> dict[str, dict[str, Any]]:
+        out: dict[str, dict[str, Any]] = {}
+        with self._lock:
+            for raw in tickers:
+                t = str(raw).upper().removeprefix("US:").strip()
+                if t in self._snapshot:
+                    out[t] = dict(self._snapshot[t])
+        return out
+
+    def stats(self) -> dict[str, Any]:
+        with self._lock:
+            return {
+                "tracked": len(self._snapshot),
+                "watchlist": len(self._base),
+                "dynamic": sorted(self._dynamic),
+                "cycles": self._cycles,
+                "errors": self._errors,
+                "last_error": self._last_error,
+                "last_success_ago_s": round(time.monotonic() - self._last_success, 2) if self._last_success else None,
+                "last_latency_s": round(self._last_latency, 3),
+                "last_symbol_count": self._last_symbol_count,
+                "min_interval_s": self._min_interval,
+            }
+
+    def ensure(self, tickers: Iterable[str]) -> None:
+        """把新出现的标的并入刷新池（例如用户临时查了不在池里的代码）."""
+        new: list[str] = []
+        with self._lock:
+            for raw in tickers:
+                t = str(raw).upper().removeprefix("US:").strip()
+                if not t or t in self._base or t in self._dynamic:
+                    continue
+                self._dynamic.add(t)
+                new.append(t)
+        if new:
+            # 立刻拉一次，避免新标的要等下一轮节拍
+            try:
+                self._fetch_batch(new)
+            except Exception as exc:  # 失败不影响主循环
+                with self._lock:
+                    self._last_error = f"ensure: {exc}"
+
+    # ---------- 内部 ----------
+    def _symbols(self) -> list[str]:
+        with self._lock:
+            return self._base + sorted(self._dynamic)
+
+    def _loop(self) -> None:
+        backoff = 0.0
+        while not self._stop.is_set():
+            started = time.monotonic()
+            try:
+                self._fetch_batch(self._symbols())
+                backoff = 0.0
+            except Exception as exc:
+                with self._lock:
+                    self._errors += 1
+                    self._last_error = f"{type(exc).__name__}: {exc}"
+                backoff = min(30.0, (backoff or 1.0) * 1.8)
+            elapsed = time.monotonic() - started
+            sleep_for = max(self._min_interval - elapsed, 0.0) + backoff
+            if self._stop.wait(sleep_for):
+                break
+
+    def _fetch_batch(self, symbols: list[str]) -> None:
+        if not symbols:
+            return
+        # 单请求覆盖全池；标的多到 URL 过长时才分片（当前 45 只约 200 字节，远未触顶）
+        chunks = [symbols[i:i + 60] for i in range(0, len(symbols), 60)]
+        merged: dict[str, dict[str, Any]] = {}
+        started = time.monotonic()
+        for chunk in chunks:
+            merged.update(self._fetch_chunk(chunk))
+        latency = time.monotonic() - started
+        with self._lock:
+            self._snapshot.update(merged)
+            self._cycles += 1
+            self._last_success = time.monotonic()
+            self._last_latency = latency
+            self._last_symbol_count = len(merged)
+
+    def _fetch_chunk(self, symbols: list[str]) -> dict[str, dict[str, Any]]:
+        url = _BATCH_URL.format(symbols="|".join(symbols))
+        req = urllib.request.Request(url, headers={"User-Agent": _USER_AGENT})
+        with urllib.request.urlopen(req, timeout=self._timeout) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+        rows = ((payload.get("FormattedQuoteResult") or {}).get("FormattedQuote") or [])
+
+        out: dict[str, dict[str, Any]] = {}
+        now = time.monotonic()
+        for row in rows:
+            ticker = str(row.get("symbol") or "").upper().strip()
+            if not ticker:
+                continue
+            ext = row.get("ExtendedMktQuote") or {}
+            ext_last = _price(ext.get("last"))
+            regular_last = _price(row.get("last"))
+            ext_type = str(ext.get("type") or "")
+            last_price = ext_last if (ext_type and ext_last) else (regular_last or ext_last)
+            if not last_price:
+                continue
+            out[ticker] = {
+                "ticker": ticker,
+                "last_price": round(float(last_price), 2),
+                "extended_last": round(ext_last, 2) if ext_last else None,
+                "regular_last": round(regular_last, 2) if regular_last else None,
+                "extended_type": ext_type,
+                "extended_pct": _price(ext.get("change_pct")),
+                "extended_time": str(ext.get("last_timedate") or ""),
+                "source": "quote_hub",
+                "fetched_at": now,
+            }
+        return out
+
+
+_HUB: QuoteHub | None = None
+_HUB_LOCK = threading.Lock()
+
+
+def get_hub() -> QuoteHub:
+    """进程级单例；首次调用时启动后台线程."""
+    global _HUB
+    if _HUB is None:
+        with _HUB_LOCK:
+            if _HUB is None:
+                _HUB = QuoteHub().start()
+    return _HUB

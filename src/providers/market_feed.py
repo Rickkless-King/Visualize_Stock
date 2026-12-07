@@ -13,6 +13,7 @@ from urllib.request import Request, urlopen
 
 from engine.resampler import resample_bars
 from providers.crypto_market import fetch_okx_daily, fetch_okx_live_session
+from providers.quote_hub import get_hub
 from providers.us_equity import (
     NY_TZ,
     fetch_daily_bars,
@@ -454,16 +455,23 @@ def get_batch_quotes(
     *,
     live: bool | None = None,
 ) -> dict[str, dict[str, Any]]:
-    """并发批量拉取多只标的的实时报价与分时尾部点（供 4 宫格与对比序列 5 秒轻量刷新）."""
+    """并发批量拉取多只标的的实时报价与分时尾部点（供多标签、4 宫格与观察池刷新）."""
     normed: list[str] = []
     seen: set[str] = set()
-    for raw_sym in symbols[:8]:
+    # 上限从 8 提到 64：用户的核心观察池有 45 只，写死 8 会静默丢标。
+    for raw_sym in symbols[:64]:
         norm_sym, _ = normalize_symbol(raw_sym)
         if norm_sym and norm_sym not in seen:
             seen.add(norm_sym)
             normed.append(norm_sym)
     if not normed:
         return {}
+
+    # 让常驻枢纽也知道这批标的，后续刷新由它批量完成，不再逐只打上游。
+    try:
+        get_hub().ensure(t for t in (s.replace("US:", "") for s in normed) if not t.startswith("OKX"))
+    except Exception:
+        pass
 
     def _one(norm_sym: str) -> tuple[str, dict[str, Any]]:
         try:
