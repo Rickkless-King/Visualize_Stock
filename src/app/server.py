@@ -51,6 +51,7 @@ from providers.llm_gateway import (
     stream_pin_attribution,
 )
 from providers.market_feed import (
+    _split_closed_and_active_day,
     get_batch_quotes,
     get_chart_feed,
     load_authoritative_daily_bars,
@@ -59,6 +60,7 @@ from providers.market_feed import (
 from providers.quote_hub import get_hub
 from providers.us_equity import (
     fetch_daily_bars,
+    fetch_us_intraday_and_quote,
     get_asset_profile,
     get_corporate_events,
     get_symbol_meta,
@@ -225,6 +227,41 @@ def create_app(
     app = FastAPI(title="Visualize_Stock Desk 2.0 API", version="2.0.0")
     install_public_guard(app)
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+    @app.get("/api/market/intraday")
+    def api_market_intraday(symbol: str = Query(default="US:NVDA")) -> dict[str, Any]:
+        """分时视图数据源：当日 5 分钟点位（含盘前/常规/盘后）+ 当前在途价.
+
+        为什么单独开接口：分时视图 x 轴按美东时钟连续铺开，需要原始时间戳；
+        而 /api/bars 返回的是日线，点位只作为尾巴附带，粒度与语义都不适合直接画分时。
+        """
+        norm_sym, ticker = normalize_symbol(symbol)
+        if norm_sym.startswith("OKX:"):
+            return {"symbol": norm_sym, "points": [], "unsupported": "okx_intraday"}
+        data = fetch_us_intraday_and_quote(ticker)
+        # 昨收必须取「最近一个已收盘交易日」—— Yahoo 的 chartPreviousClose 给的是
+        # 上一根 K 线的前收（12-04 的图里是 12-03 的 150.57），拿它算涨跌幅会全错。
+        try:
+            _, daily_bars, _, _ = load_authoritative_daily_bars(active_db, norm_sym, live=True)
+            closed, _hint = _split_closed_and_active_day(daily_bars, norm_sym, True)
+            if closed:
+                data["prev_close"] = round(float(closed[-1]["close"]), 2)
+        except Exception:
+            pass
+        points = [
+            {"ts": int(p["ts"]), "price": float(p["price"])}
+            for p in (data.get("intraday_points") or [])
+            if p.get("ts") and p.get("price")
+        ]
+        return {
+            "symbol": norm_sym,
+            "points": points,
+            "prev_close": data.get("prev_close"),
+            "last_price": data.get("last_price"),
+            "session_now": data.get("session_now"),
+            "source": data.get("source"),
+            "updated_at": data.get("updated_at"),
+        }
 
     @app.get("/api/market/stream")
     async def api_market_stream(request: Request, symbols: str = Query(default="")) -> StreamingResponse:
