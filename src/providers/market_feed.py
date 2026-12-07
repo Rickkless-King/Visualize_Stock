@@ -293,6 +293,7 @@ def _trigger_bg_live_refresh(norm_sym: str, ticker: str, closed_bars: list[dict[
                 yf_live["source"] = iex_q["source"]
             if yf_live:
                 if yf_live.get("last_price") and anchor_close > 0:
+                    yf_live["prev_close"] = round(anchor_close, 2)
                     yf_live["change_pct"] = round((float(yf_live["last_price"]) - anchor_close) / anchor_close * 100, 2)
                 with _CACHE_LOCK:
                     _LIVE_CACHE[cache_key] = (time.monotonic(), dict(yf_live))
@@ -406,6 +407,9 @@ def get_live_session_payload(
 
     if yf_live:
         if yf_live.get("last_price") and anchor_close > 0:
+            # 涨跌幅基准必须是「最近一个已收盘交易日」，不能沿用 chartPreviousClose，
+            # 否则夜盘会拿「前前一日收盘」当基准，且 prev_close 与 change_pct 互相矛盾。
+            yf_live["prev_close"] = round(anchor_close, 2)
             yf_live["change_pct"] = round((float(yf_live["last_price"]) - anchor_close) / anchor_close * 100, 2)
         with _CACHE_LOCK:
             _LIVE_CACHE[cache_key] = (time.monotonic(), dict(yf_live))

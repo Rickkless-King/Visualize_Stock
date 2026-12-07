@@ -384,6 +384,61 @@ def fetch_daily_bars(
     return load_daily_csv(csv_file) if csv_file.exists() else []
 
 
+CNBC_EXT_QUOTE_URL = (
+    "https://quote.cnbc.com/quote-html-webservice/restQuote/symbolType/symbol"
+    "?symbols={symbols}&requestMethod=itv&noform=1&partnerId=2&fund=1&exthrs=1&output=json"
+)
+_EXT_QUOTE_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+_EXT_QUOTE_TTL_SECONDS = 20.0
+
+
+def fetch_us_extended_quote(ticker: str, timeout: float = 5.0) -> dict[str, Any]:
+    """拉取含盘前 / 盘后 / 夜盘（21:00–04:00 ET）的在途成交价.
+
+    为什么必须另取一路源：Yahoo v8 chart 的 `includePrePost` 只覆盖 04:00–20:00 ET，
+    21:00–04:00 ET 的夜盘整段没有数据，且 meta 里根本没有 postMarketPrice / preMarketPrice
+    字段（仅有 regularMarketPrice 与 fulldayPrice），沿用会让夜盘「交易中」却报前收盘。
+    """
+    clean_tk = ticker.upper().removeprefix("US:").strip()
+    now = time.monotonic()
+    cached = _EXT_QUOTE_CACHE.get(clean_tk)
+    if cached and (now - cached[0]) < _EXT_QUOTE_TTL_SECONDS:
+        return dict(cached[1])
+
+    req = urllib.request.Request(
+        CNBC_EXT_QUOTE_URL.format(symbols=clean_tk),
+        headers={"User-Agent": "Mozilla/5.0 (VisualizeStock/2.0)"},
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        payload = json.loads(resp.read().decode("utf-8"))
+    quotes = ((payload.get("FormattedQuoteResult") or {}).get("FormattedQuote") or [])
+    ext = (quotes[0].get("ExtendedMktQuote") or {}) if quotes else {}
+
+    result: dict[str, Any] = {}
+    raw_last = str(ext.get("last") or "").replace(",", "").strip()
+    try:
+        last_val = float(raw_last)
+    except ValueError:
+        last_val = 0.0
+    if last_val > 0:
+        raw_pct = str(ext.get("change_pct") or "").replace("%", "").replace("+", "").strip()
+        try:
+            pct_val: float | None = float(raw_pct)
+        except ValueError:
+            pct_val = None
+        result = {
+            "last_price": round(last_val, 2),
+            "extended_pct": pct_val,
+            "extended_type": str(ext.get("type") or ""),
+            "extended_time": str(ext.get("last_timedate") or ""),
+            "source": "cnbc_extended",
+        }
+    if len(_EXT_QUOTE_CACHE) > 512:
+        _EXT_QUOTE_CACHE.clear()
+    _EXT_QUOTE_CACHE[clean_tk] = (time.monotonic(), dict(result))
+    return result
+
+
 def fetch_us_intraday_and_quote(ticker: str, timeout: float = 6.0) -> dict[str, Any]:
     """拉取美股盘中 5 分钟实时分时点（含盘前/常规/盘后/23-5夜盘），用于绘制右侧呼吸闪烁折线."""
     clean_tk = ticker.upper().removeprefix("US:").strip()
@@ -410,23 +465,50 @@ def fetch_us_intraday_and_quote(ticker: str, timeout: float = 6.0) -> dict[str, 
             }
         )
 
+    session_now = classify_us_session(time.time())
     last_price = meta.get("regularMarketPrice") or (intraday_points[-1]["price"] if intraday_points else None)
-    if meta.get("postMarketPrice") and classify_us_session(time.time()) in ("after_hours", "night"):
-        last_price = meta["postMarketPrice"]
-    elif meta.get("preMarketPrice") and classify_us_session(time.time()) == "pre_market":
-        last_price = meta["preMarketPrice"]
+
+    # 扩展时段（盘前 / 盘后 / 夜盘）另取在途价；Yahoo v8 的 postMarketPrice / preMarketPrice 字段并不存在。
+    extended: dict[str, Any] = {}
+    if session_now != "regular":
+        try:
+            extended = fetch_us_extended_quote(clean_tk)
+        except Exception:
+            extended = {}
 
     prev_close = float(meta.get("chartPreviousClose") or meta.get("previousClose") or (intraday_points[0]["price"] if intraday_points else 0.0))
-    last_val = round(float(last_price), 2) if last_price is not None else 0.0
-    if last_val > 0 and intraday_points:
-        intraday_points[-1]["price"] = last_val
+    if extended.get("last_price"):
+        last_val = round(float(extended["last_price"]), 2)
+        # 在途价是真实发生的一笔成交，按当前时钟追加新点，绝不回写历史点。
+        if intraday_points and intraday_points[-1]["price"] != last_val:
+            now_et = datetime.now(NY_TZ)
+            intraday_points.append(
+                {
+                    "ts": int(now_et.timestamp()),
+                    "time_label": now_et.strftime("%m-%d %H:%M ET"),
+                    "price": last_val,
+                    "extended": True,
+                }
+            )
+        source = extended.get("source", "cnbc_extended")
+    else:
+        last_val = round(float(last_price), 2) if last_price is not None else 0.0
+        # 无在途价时：常规时段最后一根为进行中的 5 分钟 K，随最新价刷新属正常；
+        # 扩展时段取不到在途价则保持历史原样，不追加伪造点。
+        if session_now == "regular" and last_val > 0 and intraday_points:
+            intraday_points[-1]["price"] = last_val
+        source = "yahoo_v8_live"
+
     change_pct = round((last_val - prev_close) / prev_close * 100, 2) if prev_close > 0 and last_val > 0 else 0.0
     return {
         "last_price": last_val,
         "prev_close": round(prev_close, 2),
         "change_pct": change_pct,
+        "session_now": session_now,
+        "extended_type": extended.get("extended_type", ""),
+        "extended_time": extended.get("extended_time", ""),
         "intraday_points": intraday_points[-120:],
-        "source": "yahoo_v8_live",
+        "source": source,
         "updated_at": datetime.now(NY_TZ).strftime("%H:%M:%S ET"),
     }
 
@@ -645,7 +727,14 @@ def get_live_session_status(ts: float | None = None) -> dict[str, Any]:
     dt_et = datetime.fromtimestamp(now_ts, tz=NY_TZ)
     is_trading = session_code != "clearing_pause"
     et_hms = dt_et.strftime("%H时%M分%S秒")
-    label_zh = f"交易中 🟢 美东时间 {et_hms}" if is_trading else f"休市中 ⚪ 美东时间 {et_hms}"
+    # 扩展时段成交价与常规收盘价不是同一个口径，标签必须写明在哪一段，避免把夜盘价误读成收盘价。
+    session_zh = {
+        "night": "夜盘交易中",
+        "pre_market": "盘前交易中",
+        "regular": "盘中交易中",
+        "after_hours": "盘后交易中",
+    }.get(session_code, "交易中")
+    label_zh = f"{session_zh} 🟢 美东时间 {et_hms}" if is_trading else f"休市中 ⚪ 美东时间 {et_hms}"
     return {
         "session": session_code,
         "is_trading": is_trading,
