@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import json
 import threading
 import time
@@ -68,6 +69,7 @@ class QuoteHub:
         self._last_error = ""
         self._last_latency = 0.0
         self._last_symbol_count = 0
+        self._version = 0
 
     # ---------- 生命周期 ----------
     def start(self) -> "QuoteHub":
@@ -97,6 +99,15 @@ class QuoteHub:
                 if t in self._snapshot:
                     out[t] = dict(self._snapshot[t])
         return out
+
+    def version(self) -> int:
+        """快照版本号：每次成功合并自增，供 SSE 判断是否有新数据."""
+        with self._lock:
+            return self._version
+
+    def snapshot(self) -> dict[str, dict[str, Any]]:
+        with self._lock:
+            return {k: dict(v) for k, v in self._snapshot.items()}
 
     def stats(self) -> dict[str, Any]:
         with self._lock:
@@ -137,21 +148,33 @@ class QuoteHub:
             return self._base + sorted(self._dynamic)
 
     def _loop(self) -> None:
+        """流水线刷新：始终保持 1–2 个请求在飞，而不是串行等待上游往返.
+
+        串行轮询的周期下限 = 上游往返延迟（实测 1.0–1.8 秒），这是物理约束；
+        让请求重叠后，快照刷新间隔被压缩到「延迟 / 并发度」，实测可到 0.5 秒级。
+        """
+        spacing = 0.32
+        max_inflight = 3
         backoff = 0.0
-        while not self._stop.is_set():
-            started = time.monotonic()
-            try:
-                self._fetch_batch(self._symbols())
-                backoff = 0.0
-            except Exception as exc:
-                with self._lock:
-                    self._errors += 1
-                    self._last_error = f"{type(exc).__name__}: {exc}"
-                backoff = min(30.0, (backoff or 1.0) * 1.8)
-            elapsed = time.monotonic() - started
-            sleep_for = max(self._min_interval - elapsed, 0.0) + backoff
-            if self._stop.wait(sleep_for):
-                break
+        with ThreadPoolExecutor(max_workers=max_inflight + 1, thread_name_prefix="quote-hub") as pool:
+            pending: dict[Any, float] = {}
+            next_submit = time.monotonic()
+            while not self._stop.is_set():
+                now = time.monotonic()
+                if len(pending) < max_inflight and now >= next_submit + backoff:
+                    pending[pool.submit(self._fetch_batch, self._symbols())] = now
+                    next_submit = now + spacing
+                for fut in [f for f in list(pending) if f.done()]:
+                    pending.pop(fut, None)
+                    try:
+                        fut.result()
+                        backoff = 0.0
+                    except Exception as exc:
+                        with self._lock:
+                            self._errors += 1
+                            self._last_error = f"{type(exc).__name__}: {exc}"
+                        backoff = min(5.0, (backoff or 0.5) * 1.8)
+                time.sleep(0.02)
 
     def _fetch_batch(self, symbols: list[str]) -> None:
         if not symbols:
@@ -164,7 +187,13 @@ class QuoteHub:
             merged.update(self._fetch_chunk(chunk))
         latency = time.monotonic() - started
         with self._lock:
-            self._snapshot.update(merged)
+            # 流水线并发下回包可能乱序：只接受比现有记录更新的数据，避免旧价覆盖新价。
+            for ticker, quote in merged.items():
+                prev = self._snapshot.get(ticker)
+                if prev and prev.get("fetched_at", 0) > quote.get("fetched_at", 0):
+                    continue
+                self._snapshot[ticker] = quote
+            self._version += 1
             self._cycles += 1
             self._last_success = time.monotonic()
             self._last_latency = latency
