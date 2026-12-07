@@ -32,6 +32,25 @@ WATCHLIST: tuple[str, ...] = (
     "AMD", "XLV", "XLF", "LITE", "GOOG",
 )
 
+_YF_FULLDAY_URL = "https://query1.finance.yahoo.com/v8/finance/chart/{ticker}?interval=1d&range=1d"
+
+
+def _fetch_yf_fullday(ticker: str, timeout: float = 4.0) -> float | None:
+    """Yahoo meta.fulldayPrice：含夜盘的当日最新成交价（网页上标 Overnight）.
+
+    单请求约 1.3KB，无批量接口，因此由枢纽按轮询方式慢速扫全池。
+    """
+    req = urllib.request.Request(
+        _YF_FULLDAY_URL.format(ticker=ticker),
+        headers={"User-Agent": _USER_AGENT},
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        payload = json.loads(resp.read().decode("utf-8"))
+    meta = ((payload.get("chart") or {}).get("result") or [{}])[0].get("meta") or {}
+    price = _price(meta.get("fulldayPrice"))
+    return float(price) if price and price > 0 else None
+
+
 _BATCH_URL = (
     "https://quote.cnbc.com/quote-html-webservice/restQuote/symbolType/symbol"
     "?symbols={symbols}&requestMethod=itv&noform=1&partnerId=2&fund=1&exthrs=1&output=json"
@@ -78,6 +97,9 @@ class QuoteHub:
         self._last_latency = 0.0
         self._last_symbol_count = 0
         self._version = 0
+        self._yf: dict[str, tuple[float, float]] = {}
+        self._yf_cycles = 0
+        self._yf_thread: threading.Thread | None = None
 
     # ---------- 生命周期 ----------
     def start(self) -> "QuoteHub":
@@ -87,25 +109,50 @@ class QuoteHub:
             self._stop.clear()
             self._thread = threading.Thread(target=self._loop, name="quote-hub", daemon=True)
             self._thread.start()
+            self._yf_thread = threading.Thread(target=self._yf_loop, name="quote-hub-yf", daemon=True)
+            self._yf_thread.start()
         return self
 
     def stop(self) -> None:
         self._stop.set()
 
     # ---------- 读取（纯内存，永不等网络）----------
+    def _compose_locked(self, t: str) -> dict[str, Any] | None:
+        """合成一条报价：主价优先 Yahoo fulldayPrice（与移动端券商一致），CNBC 兜底."""
+        cnbc = self._snapshot.get(t) or {}
+        yfh = self._yf.get(t)
+        yf_fresh = yfh[1] if (yfh and (time.monotonic() - yfh[0]) < 25.0) else None
+        price = yf_fresh or cnbc.get("last_price")
+        if not price:
+            return None
+        out = dict(cnbc)
+        out.update(
+            {
+                "ticker": t,
+                "price": price,
+                "last_price": price,
+                "price_source": "yahoo_fullday" if yf_fresh else (cnbc.get("source") or "cnbc"),
+                "yahoo_fullday": yf_fresh,
+                "night_price": cnbc.get("last_price"),
+                "night_time": cnbc.get("extended_time"),
+                "night_type": cnbc.get("extended_type", ""),
+            }
+        )
+        return out
+
     def peek(self, ticker: str) -> dict[str, Any] | None:
         t = ticker.upper().removeprefix("US:").strip()
         with self._lock:
-            hit = self._snapshot.get(t)
-            return dict(hit) if hit else None
+            return self._compose_locked(t)
 
     def peek_many(self, tickers: Iterable[str]) -> dict[str, dict[str, Any]]:
         out: dict[str, dict[str, Any]] = {}
         with self._lock:
             for raw in tickers:
                 t = str(raw).upper().removeprefix("US:").strip()
-                if t in self._snapshot:
-                    out[t] = dict(self._snapshot[t])
+                hit = self._compose_locked(t)
+                if hit:
+                    out[t] = hit
         return out
 
     def version(self) -> int:
@@ -115,7 +162,8 @@ class QuoteHub:
 
     def snapshot(self) -> dict[str, dict[str, Any]]:
         with self._lock:
-            return {k: dict(v) for k, v in self._snapshot.items()}
+            keys = set(self._snapshot) | set(self._yf)
+            return {k: q for k in keys if (q := self._compose_locked(k))}
 
     def stats(self) -> dict[str, Any]:
         with self._lock:
@@ -184,6 +232,31 @@ class QuoteHub:
                             self._last_error = f"{type(exc).__name__}: {exc}"
                         backoff = min(5.0, (backoff or 0.5) * 1.8)
                 time.sleep(0.02)
+
+    def _yf_loop(self) -> None:
+        """按轮询慢扫全池的 Yahoo fulldayPrice（约 3 只/秒，一轮 15 秒）."""
+        per_sec = int(os.getenv("YAHOO_SWEEP_PER_SEC", "3") or 3)
+        idx = 0
+        while not self._stop.is_set():
+            syms = [s for s in self._symbols()]
+            if not syms:
+                if self._stop.wait(1.0):
+                    break
+                continue
+            for i in range(min(per_sec, len(syms))):
+                sym = syms[(idx + i) % len(syms)]
+                try:
+                    p = _fetch_yf_fullday(sym)
+                    if p:
+                        with self._lock:
+                            self._yf[sym] = (time.monotonic(), p)
+                            self._yf_cycles += 1
+                            self._version += 1
+                except Exception:
+                    pass
+            idx = (idx + per_sec) % len(syms)
+            if self._stop.wait(1.0):
+                break
 
     def _fetch_batch(self, symbols: list[str]) -> None:
         if not symbols:

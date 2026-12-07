@@ -19,6 +19,7 @@ from providers.us_equity import (
     fetch_daily_bars,
     fetch_us_extended_quote,
     fetch_us_intraday_and_quote,
+    fetch_yahoo_fullday,
     get_asset_profile,
     get_live_session_status,
     get_symbol_meta,
@@ -423,11 +424,21 @@ def get_live_session_payload(
         src = ""
         ptime = None
         night_price = night_time = None
+        # 主价：Yahoo fulldayPrice（与移动端券商口径一致，含夜盘）
+        try:
+            yf = fetch_yahoo_fullday(ticker)
+        except Exception:
+            yf = None
         try:
             hub = get_hub().peek(norm_sym)
         except Exception:
             hub = None
-        if hub and hub.get("price"):
+        if yf and yf > 0:
+            price = float(yf)
+            src = "yahoo_fullday"
+            ptime = hub.get("price_time") if hub else None
+            night_price, night_time = (hub.get("night_price"), hub.get("night_time")) if hub else (None, None)
+        elif hub and hub.get("price"):
             price = float(hub["price"])
             src = hub.get("price_source") or "quote_hub"
             ptime = hub.get("price_time")
