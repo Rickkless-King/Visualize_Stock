@@ -1,80 +1,159 @@
-"""夜间/盘后分钟级价格记录器.
-
-为什么需要它：Yahoo 的 5 分钟序列只覆盖 04:00–20:00 ET，21:00–04:00 的夜盘整段没有
-分钟级历史；CNBC / Yahoo fulldayPrice 只能给「此刻一个价」。所以想画出真实的夜盘曲线，
-只能自己把每次轮询到的价格记下来。
-
-存储策略（按分钟聚合，避免撑爆库）：
-    - 一行 = 某个标的的某一分钟；同一分钟内多次轮询只更新最后价；
-    - 只在「进入新的一分钟」或「价格变化」时写，静默时段不产生垃圾行；
-    - 默认保留 7 天，写入时顺手清理。
-    45 只 × 每只每分钟约 2 行 ≈ 13 万行/天，一周不到百万行，SQLite 完全扛得住。
-"""
-
+"""夜间/盘后分钟级价格记录器 (SQLite WAL + 小时级清理节流 + DuckDB Lake + GCS 小时增量 Sink)."""
 from __future__ import annotations
 
+from datetime import datetime, timezone
+import json
 import os
-import sqlite3
+from pathlib import Path
 import threading
 import time
-from pathlib import Path
-from typing import Any, Iterable
+from typing import Any
 
-_LOCK = threading.Lock()
-_READY: set[str] = set()
+from storage.db_pool import db_write, get_connection, resolve_default_db_path
+from storage.market_lake import upsert_lake_ticks
 
-_DDL = """
-CREATE TABLE IF NOT EXISTS intraday_ticks (
-    symbol     TEXT    NOT NULL,
-    minute     INTEGER NOT NULL,
-    price      REAL    NOT NULL,
-    updated_at INTEGER NOT NULL,
-    PRIMARY KEY (symbol, minute)
-);
-CREATE INDEX IF NOT EXISTS idx_intraday_ticks_minute ON intraday_ticks (minute);
-"""
+_PRUNE_LOCK = threading.Lock()
+_LAST_PRUNE_AT: dict[str, float] = {}
+_GCS_HYDRATED: set[str] = set()
+_LAST_GCS_FLUSH: float = 0.0
+_GCS_HOUR_BUFFER: dict[str, dict[str, list[dict[str, Any]]]] = {}
+_GCS_LOCK = threading.Lock()
 
 
 def resolve_db_path() -> Path:
-    """与 app.server 保持一致的库路径解析（DB_DIR 优先）."""
-    name = "market_bars.sqlite3"
-    db_dir = os.environ.get("DB_DIR")
-    if db_dir:
-        return Path(db_dir) / name
-    return Path(__file__).resolve().parents[2] / "data" / name
+    return resolve_default_db_path()
 
 
-def _ensure(db_path: Path) -> None:
-    key = str(db_path)
-    if key in _READY:
+def _gcs_bucket():
+    bucket_name = os.getenv("MARKET_BUCKET", "").strip()
+    if not bucket_name:
+        return None
+    from storage.market_cloud import bucket
+    return bucket(bucket_name)
+
+
+def _sync_gcs_hourly_sink(rows: list[tuple[str, int, float, int]]) -> None:
+    """Persist 1-minute night/intraday ticks to GCS hourly shards so Cloud Run redeploys keep curves."""
+    bkt = _gcs_bucket()
+    if bkt is None or not rows:
         return
-    db_path.parent.mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect(db_path) as con:
-        con.executescript(_DDL)
-        con.commit()
-    _READY.add(key)
+    now = time.monotonic()
+    with _GCS_LOCK:
+        for sym, minute, px, _ in rows:
+            dt = datetime.fromtimestamp(minute, timezone.utc)
+            shard = dt.strftime("%Y-%m-%d/%H")
+            by_sym = _GCS_HOUR_BUFFER.setdefault(shard, {})
+            by_sym.setdefault(sym, []).append({"ts": minute, "price": px})
+        global _LAST_GCS_FLUSH
+        if now - _LAST_GCS_FLUSH < 120.0:
+            return
+        _LAST_GCS_FLUSH = now
+        snapshot = dict(_GCS_HOUR_BUFFER)
+        _GCS_HOUR_BUFFER.clear()
+
+    def _upload() -> None:
+        for shard, sym_map in snapshot.items():
+            blob = bkt.blob(f"ticks/{shard}.json")
+            existing: dict[str, dict[int, float]] = {}
+            try:
+                raw = json.loads(blob.download_as_bytes())
+                for s, pts in (raw.get("symbols") or {}).items():
+                    existing[s] = {int(p["ts"]): float(p["price"]) for p in pts}
+            except Exception:
+                pass
+            for s, pts in sym_map.items():
+                cur = existing.setdefault(s, {})
+                for p in pts:
+                    cur[int(p["ts"])] = float(p["price"])
+            payload = {
+                "shard": shard,
+                "symbols": {
+                    s: [{"ts": ts, "price": px} for ts, px in sorted(mp.items())]
+                    for s, mp in existing.items()
+                },
+            }
+            try:
+                blob.upload_from_string(json.dumps(payload, separators=(",", ":")), content_type="application/json")
+            except Exception:
+                pass
+
+    threading.Thread(target=_upload, daemon=True).start()
+
+
+def _hydrate_from_gcs_if_needed(symbol: str, since: int, db_path: Path) -> None:
+    bkt = _gcs_bucket()
+    if bkt is None:
+        return
+    clean_sym = symbol.upper().removeprefix("US:")
+    now_ts = int(time.time())
+    shards = {
+        datetime.fromtimestamp(t, timezone.utc).strftime("%Y-%m-%d/%H")
+        for t in range(max(since, now_ts - 24 * 3600), now_ts + 3600, 3600)
+    }
+    to_check = [s for s in sorted(shards) if s not in _GCS_HYDRATED]
+    if not to_check:
+        return
+    rows: list[tuple[str, int, float, int]] = []
+    for shard in to_check:
+        _GCS_HYDRATED.add(shard)
+        try:
+            raw = json.loads(bkt.blob(f"ticks/{shard}.json").download_as_bytes())
+            for s, pts in (raw.get("symbols") or {}).items():
+                for p in pts:
+                    rows.append((s.upper(), int(p["ts"]), float(p["price"]), now_ts))
+        except Exception:
+            continue
+    if rows:
+        with db_write(db_path) as con:
+            con.executemany(
+                "INSERT OR IGNORE INTO intraday_ticks (symbol, minute, price, updated_at) VALUES (?,?,?,?)",
+                rows,
+            )
+            con.commit()
+        try:
+            upsert_lake_ticks(rows)
+        except Exception:
+            pass
+    _ = clean_sym
 
 
 def record_prices(prices: dict[str, float], *, db_path: Path | None = None, now: float | None = None) -> int:
-    """批量写入一分钟价格。prices 形如 {"NVDA": 136.87, ...}，返回实际写入行数."""
+    """批量写入一分钟价格（单连接 WAL + 每小时清理节流 + 同步 DuckDB 湖）."""
     if not prices:
         return 0
     path = db_path or resolve_db_path()
-    _ensure(path)
     ts = int(now if now is not None else time.time())
     minute = ts - (ts % 60)
     rows = [(sym.upper(), minute, float(px), ts) for sym, px in prices.items() if px and px > 0]
     if not rows:
         return 0
-    cutoff = minute - 7 * 24 * 3600
-    with _LOCK, sqlite3.connect(path, timeout=10) as con:
+
+    key = str(path)
+    do_prune = False
+    with _PRUNE_LOCK:
+        if (time.monotonic() - _LAST_PRUNE_AT.get(key, 0.0)) >= 3600.0:
+            _LAST_PRUNE_AT[key] = time.monotonic()
+            do_prune = True
+
+    with db_write(path) as con:
         con.executemany(
             "INSERT INTO intraday_ticks (symbol, minute, price, updated_at) VALUES (?,?,?,?) "
             "ON CONFLICT(symbol, minute) DO UPDATE SET price=excluded.price, updated_at=excluded.updated_at",
             rows,
         )
-        con.execute("DELETE FROM intraday_ticks WHERE minute < ?", (cutoff,))
+        if do_prune:
+            cutoff = minute - 7 * 24 * 3600
+            con.execute("DELETE FROM intraday_ticks WHERE minute < ?", (cutoff,))
         con.commit()
+
+    try:
+        upsert_lake_ticks(rows)
+    except Exception:
+        pass
+    try:
+        _sync_gcs_hourly_sink(rows)
+    except Exception:
+        pass
     return len(rows)
 
 
@@ -86,14 +165,15 @@ def load_series(
 ) -> list[dict[str, Any]]:
     """读取某标的从 since（epoch 秒）起的分钟价格序列."""
     path = db_path or resolve_db_path()
+    clean_sym = symbol.upper().removeprefix("US:")
     try:
-        _ensure(path)
-        with sqlite3.connect(path, timeout=10) as con:
-            cur = con.execute(
-                "SELECT minute, price FROM intraday_ticks WHERE symbol=? AND minute>=? ORDER BY minute",
-                (symbol.upper().removeprefix("US:"), int(since)),
-            )
-            return [{"ts": int(m), "price": float(p)} for m, p in cur.fetchall()]
+        _hydrate_from_gcs_if_needed(clean_sym, since, path)
+        con = get_connection(path)
+        cur = con.execute(
+            "SELECT minute, price FROM intraday_ticks WHERE symbol=? AND minute>=? ORDER BY minute",
+            (clean_sym, int(since)),
+        )
+        return [{"ts": int(m), "price": float(p)} for m, p in cur.fetchall()]
     except Exception:
         return []
 
@@ -102,8 +182,7 @@ def prune(days: int = 7, *, db_path: Path | None = None) -> int:
     path = db_path or resolve_db_path()
     cutoff = int(time.time()) - days * 24 * 3600
     try:
-        _ensure(path)
-        with _LOCK, sqlite3.connect(path, timeout=10) as con:
+        with db_write(path) as con:
             cur = con.execute("DELETE FROM intraday_ticks WHERE minute < ?", (cutoff,))
             con.commit()
             return cur.rowcount or 0
@@ -114,11 +193,10 @@ def prune(days: int = 7, *, db_path: Path | None = None) -> int:
 def stats(*, db_path: Path | None = None) -> dict[str, Any]:
     path = db_path or resolve_db_path()
     try:
-        _ensure(path)
-        with sqlite3.connect(path, timeout=10) as con:
-            total = con.execute("SELECT COUNT(*) FROM intraday_ticks").fetchone()[0]
-            syms = con.execute("SELECT COUNT(DISTINCT symbol) FROM intraday_ticks").fetchone()[0]
-            span = con.execute("SELECT MIN(minute), MAX(minute) FROM intraday_ticks").fetchone()
-            return {"rows": total, "symbols": syms, "from": span[0], "to": span[1]}
+        con = get_connection(path)
+        total = con.execute("SELECT COUNT(*) FROM intraday_ticks").fetchone()[0]
+        syms = con.execute("SELECT COUNT(DISTINCT symbol) FROM intraday_ticks").fetchone()[0]
+        span = con.execute("SELECT MIN(minute), MAX(minute) FROM intraday_ticks").fetchone()
+        return {"rows": total, "symbols": syms, "from": span[0], "to": span[1]}
     except Exception as exc:
         return {"error": str(exc)}

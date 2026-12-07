@@ -8,20 +8,21 @@
 """
 from __future__ import annotations
 
-from contextlib import closing
 from datetime import date, datetime, timedelta
 import json
+import os
 from pathlib import Path
-import sqlite3
 import threading
 import time
 from typing import Any
-from urllib.request import Request, urlopen
 
 import httpx
 
 from engine.pin_detector import ALLOWED_FUTURE_CATEGORIES, US_MARKET_HOLIDAYS, build_future_horizon
+from providers.http_pool import get_http_client
 from providers.us_equity import NY_TZ, get_symbol_meta, normalize_symbol
+from storage.db_pool import db_write, get_connection
+from storage.model_budget import check_site_call
 
 CATALYST_TTL_SECONDS = 6 * 3600.0
 _CURATE_LOCKS: dict[str, threading.Lock] = {}
@@ -38,9 +39,7 @@ def _lock_for(key: str) -> threading.Lock:
 
 
 def init_catalyst_tables(db_path: str | Path) -> None:
-    path = Path(db_path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with closing(sqlite3.connect(path)) as conn:
+    with db_write(db_path) as conn:
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS symbol_catalysts (
@@ -295,50 +294,8 @@ SYMBOL_DOMAIN_BLUEPRINTS: dict[str, list[dict[str, Any]]] = {
 
 
 def fetch_yahoo_calendar_catalysts(ticker: str, cutoff_date: str) -> list[dict[str, Any]]:
-    """尝试从 Yahoo Finance quoteSummary 拉取指定美股的真实下一次财报窗口与除息日."""
-    if not ticker or "-USDT" in ticker:
-        return []
-    url = f"https://query1.finance.yahoo.com/v10/finance/quoteSummary/{ticker}?modules=calendarEvents"
-    req = Request(url, headers={"User-Agent": "Mozilla/5.0 VisualizeStock/2.1"})
-    out: list[dict[str, Any]] = []
-    try:
-        with urlopen(req, timeout=3.0) as resp:
-            payload = json.loads(resp.read().decode("utf-8"))
-        cal = (((payload.get("quoteSummary") or {}).get("result") or [{}])[0]).get("calendarEvents") or {}
-        earnings = cal.get("earnings") or {}
-        for ts_obj in earnings.get("earningsDate") or []:
-            fmt = str(ts_obj.get("fmt") or "")
-            if len(fmt) == 10 and fmt > cutoff_date:
-                out.append(
-                    {
-                        "date": fmt,
-                        "category": "E",
-                        "confidence": "CONFIRMED",
-                        "curation_track": "yahoo_calendar_live",
-                        "title": f"{ticker} 财报预约披露窗口",
-                        "summary": f"Yahoo 财务日历探测：{ticker} 预计于 {fmt} 前后公布下一期季度业绩。",
-                        "source_url": f"https://finance.yahoo.com/quote/{ticker}",
-                        "evidence_quote": f"Yahoo Finance calendarEvents earningsDate={fmt}",
-                    }
-                )
-                break
-        ex_div = (cal.get("exDividendDate") or {}).get("fmt") or ""
-        if len(ex_div) == 10 and ex_div > cutoff_date:
-            out.append(
-                {
-                    "date": ex_div,
-                    "category": "D",
-                    "confidence": "CONFIRMED",
-                    "curation_track": "yahoo_calendar_live",
-                    "title": f"{ticker} 下一期除权除息日",
-                    "summary": f"现金股息除息日 ({ex_div})，注意除息日开盘价格调整口径。",
-                    "source_url": f"https://finance.yahoo.com/quote/{ticker}",
-                    "evidence_quote": f"Yahoo Finance exDividendDate={ex_div}",
-                }
-            )
-    except Exception:
-        return []
-    return out
+    """Deprecated Yahoo v10 calendar probe (removed to eliminate 3s/HTTP-401 cold-start blocking)."""
+    return []
 
 
 def _build_deterministic_symbol_catalysts(norm_sym: str, cutoff_date: str) -> list[dict[str, Any]]:
@@ -469,13 +426,18 @@ def _curate_catalysts_via_llm(
     }
     headers = {"Authorization": f"Bearer {raw_key}", "Content-Type": "application/json"}
     try:
-        with httpx.Client(transport=transport, timeout=8.0) as client:
-            resp = client.post(endpoint, headers=headers, json=payload)
-            if resp.status_code >= 400:
-                return seed_events, "local_domain_curator"
-            raw_content = (
-                (((resp.json().get("choices") or [{}])[0]).get("message") or {}).get("content") or ""
-            ).strip()
+        if transport is None and raw_key == os.getenv("SITE_OPENROUTER_KEY", ""):
+            check_site_call(raw_key, str(llm_cfg.get("base_url") or ""), model)
+        if transport is None:
+            resp = get_http_client().post(endpoint, headers=headers, json=payload, timeout=8.0)
+        else:
+            with httpx.Client(transport=transport, timeout=8.0) as client:
+                resp = client.post(endpoint, headers=headers, json=payload)
+        if resp.status_code >= 400:
+            return seed_events, "local_domain_curator"
+        raw_content = (
+            (((resp.json().get("choices") or [{}])[0]).get("message") or {}).get("content") or ""
+        ).strip()
         if raw_content.startswith("```"):
             raw_content = raw_content.strip("`")
             if raw_content.startswith("json"):
@@ -531,11 +493,11 @@ def get_cached_symbol_catalysts(
         return None
     init_catalyst_tables(db_path)
     cutoff = anchor_date or _today_et_iso()
-    with closing(sqlite3.connect(db_path)) as conn:
-        row = conn.execute(
-            "SELECT anchor_date, events_json, source_mode, model_used, updated_at FROM symbol_catalysts WHERE symbol = ?",
-            (norm_sym,),
-        ).fetchone()
+    conn = get_connection(db_path)
+    row = conn.execute(
+        "SELECT anchor_date, events_json, source_mode, model_used, updated_at FROM symbol_catalysts WHERE symbol = ?",
+        (norm_sym,),
+    ).fetchone()
     if not row:
         return None
     if (time.time() - float(row[4])) > CATALYST_TTL_SECONDS:
@@ -566,9 +528,10 @@ def refresh_symbol_catalysts(
     *,
     force: bool = False,
     allow_network: bool = True,
+    use_llm: bool = False,
     transport: httpx.BaseTransport | None = None,
 ) -> dict[str, Any]:
-    """为指定标的自动策展、过滤并落盘专属未来事件催化时间轴."""
+    """为指定标的自动策展、过滤并落盘专属未来事件催化时间轴（切换股票默认 0 Token 秒级生成）."""
     norm_sym, ticker = normalize_symbol(symbol)
     if not norm_sym:
         raise ValueError("Invalid symbol for catalyst refresh")
@@ -597,12 +560,9 @@ def refresh_symbol_catalysts(
             }
 
     with _lock_for(norm_sym):
-        seed_events: list[dict[str, Any]] = []
-        if allow_network and not norm_sym.startswith("OKX:"):
-            seed_events.extend(fetch_yahoo_calendar_catalysts(ticker, cutoff_date))
-        seed_events.extend(_build_deterministic_symbol_catalysts(norm_sym, cutoff_date))
+        seed_events: list[dict[str, Any]] = _build_deterministic_symbol_catalysts(norm_sym, cutoff_date)
 
-        # 去重并限 5 条，作为种子交给 LLM Agent（若有 Key）做进一步定制
+        # 去重并限 5 条，作为确定性蓝图（仅当显式 use_llm=True 时才消耗 LLM Token）
         dedup_seed: list[dict[str, Any]] = []
         seen_t: set[str] = set()
         for ev in sorted(seed_events, key=lambda x: x["date"]):
@@ -618,7 +578,7 @@ def refresh_symbol_catalysts(
         final_events = dedup_seed
         source_mode = "local_domain_curator"
         model_used = str((llm_cfg or {}).get("model") or "domain-calendar")
-        if llm_cfg and (llm_cfg.get("api_key") or "").strip():
+        if use_llm and llm_cfg and (llm_cfg.get("api_key") or "").strip():
             final_events, source_mode = _curate_catalysts_via_llm(
                 norm_sym,
                 cutoff_date,
@@ -627,7 +587,7 @@ def refresh_symbol_catalysts(
                 transport=transport,
             )
 
-        with closing(sqlite3.connect(db_path)) as conn:
+        with db_write(db_path) as conn:
             conn.execute(
                 """
                 INSERT INTO symbol_catalysts (symbol, anchor_date, events_json, source_mode, model_used, updated_at)

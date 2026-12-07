@@ -10,10 +10,14 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 import json
+import os
 from pathlib import Path
 from typing import Any
 
 import httpx
+
+from providers.http_pool import get_http_client
+from storage.model_budget import check_site_call
 
 PRIVATE_PLAYBOOK_PATH = (
     Path(__file__).resolve().parents[2] / "skills" / "private" / "pin_attribution.md"
@@ -205,8 +209,12 @@ def iter_openai_compatible_events(
     if session_id and "openrouter.ai" in base_url:
         payload["session_id"] = session_id
 
-    with httpx.Client(transport=transport, timeout=45.0) as client:
-        with client.stream("POST", endpoint, headers=headers, json=payload) as resp:
+    if api_key and api_key == os.getenv("SITE_OPENROUTER_KEY", ""):
+        check_site_call(api_key, base_url, model)
+
+    client = get_http_client() if transport is None else httpx.Client(transport=transport, timeout=45.0)
+    try:
+        with client.stream("POST", endpoint, headers=headers, json=payload, timeout=45.0) as resp:
             if resp.status_code >= 400:
                 body_preview = resp.read().decode("utf-8", errors="replace")[:240]
                 raise RuntimeError(f"模型接口返回 HTTP {resp.status_code}: {body_preview}")
@@ -231,6 +239,9 @@ def iter_openai_compatible_events(
                         yield {"event": "thinking", "data": {"model": model}}
                 if packet.get("usage"):
                     yield {"event": "usage", "data": _extract_usage_summary(packet["usage"])}
+    finally:
+        if transport is not None:
+            client.close()
 
 
 def stream_pin_attribution(
@@ -275,10 +286,12 @@ def stream_pin_attribution(
             yield pkt
         yield {"event": "done", "data": {"ok": True, "mode": "live_llm"}}
     except Exception as exc:
+        safe_msg = str(exc).replace(raw_key, "***") if raw_key else str(exc)
         yield {
             "event": "error",
-            "data": {"message": f"调用大模型失败（请检查右上角 🔑 连接中心 Key 或限流状态）：{exc}"},
+            "data": {"message": f"调用大模型失败（请检查右上角 🔑 连接中心 Key 或限流状态）：{safe_msg}"},
         }
+        yield {"event": "done", "data": {"ok": False, "mode": "error"}}
 
 
 def format_sse_event(event: str, data: dict[str, Any]) -> str:

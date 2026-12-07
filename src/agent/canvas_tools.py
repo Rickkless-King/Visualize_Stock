@@ -228,6 +228,38 @@ DESK_TOOLS_SCHEMA: list[dict[str, Any]] = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "screen_market_universe",
+            "description": "工作台工具（DuckDB Lake）：按板块、最小区间收益率或最大回撤从全市场 45+ 标的湖仓中快速选股对比。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "sector": {"type": "string", "description": "板块筛选，如 'Technology' / 'Crypto' / 'Index'，可空"},
+                    "min_return_pct": {"type": "number", "description": "最小区间涨跌幅（%），可空"},
+                    "max_drawdown_pct": {"type": "number", "description": "最大允许收盘回撤（%），如 15，可空"},
+                    "lookback_days": {"type": "integer", "description": "统计回看天数，默认 30"},
+                    "limit": {"type": "integer", "description": "最多返回条数，默认 10"},
+                },
+                "required": [],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "query_market_lake",
+            "description": "工作台工具（Lakebase OLAP SQL）：在只读 DuckDB 行情湖仓上执行聚合/排行/ASOF跨市场联合查询（只支持 SELECT/WITH）。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "sql": {"type": "string", "description": "DuckDB 只读 SELECT / WITH 查询语句，表名可用 daily_bars, symbols_meta"},
+                },
+                "required": ["sql"],
+            },
+        },
+    },
 ]
 
 
@@ -285,7 +317,7 @@ def execute_canvas_tool(
             "context_summary": caliper.get("context_summary"),
             "swing_highs": caliper.get("swing_highs", []),
             "swing_lows": caliper.get("swing_lows", []),
-            "gaps": caliper.get("gaps", [])[:2],
+            "gaps": caliper.get("gaps", []),
             "trading_range": caliper.get("trading_range"),
             "support_pair": caliper.get("support_pair"),
             "breakout_bar": caliper.get("breakout_bar"),
@@ -513,6 +545,33 @@ def execute_desk_tool(
         if act == "clear":
             drawings.clear()
         return {"ok": True, "action": act}, None, {"type": "replay_layer_visibility", "action": act}
+
+    if tool_name == "screen_market_universe":
+        from storage.market_lake import screen_lake_universe
+
+        try:
+            res = screen_lake_universe(
+                sector=args.get("sector"),
+                min_return_pct=args.get("min_return_pct"),
+                max_drawdown_pct=args.get("max_drawdown_pct"),
+                lookback_days=int(args.get("lookback_days") or 30),
+                limit=int(args.get("limit") or 10),
+            )
+            hits = res.get("items") or []
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}, None, None
+        action = {"type": "screener_results", "hits": hits}
+        return {"ok": True, "count": len(hits), "elapsed_ms": res.get("elapsed_ms", 0.0), "hits": hits}, None, action
+
+    if tool_name == "query_market_lake":
+        from storage.market_lake import execute_readonly_semantic_sql
+
+        sql = str(args.get("sql") or "").strip()
+        try:
+            res = execute_readonly_semantic_sql(sql)
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}, None, None
+        return res, None, None
 
     obs, prim = execute_canvas_tool(tool_name, args, caliper, bars, drawings)
     return obs, prim, None

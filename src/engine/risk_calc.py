@@ -137,7 +137,15 @@ def evaluate_interactive_risk_lines(
     target = float(target_price)
     atr = compute_atr(bars, period=14)
 
-    if not (_is_finite_pos(entry) and _is_finite_pos(stop) and _is_finite_pos(target)):
+    if not (
+        _is_finite_pos(entry)
+        and _is_finite_pos(stop)
+        and _is_finite_pos(target)
+        and _is_finite_pos(account_equity)
+        and _is_finite_pos(max_risk_pct)
+        and float(max_risk_pct) <= 1.0
+        and _is_finite_pos(min_rr)
+    ):
         return {
             "ok": False,
             "approved": False,
@@ -148,8 +156,8 @@ def evaluate_interactive_risk_lines(
             "stop_atr_multiple": 0.0,
             "stop_pct": 0.0,
             "target_pct": 0.0,
-            "structure_note": "请设定有效正数价位",
-            "reason": "非法价格",
+            "structure_note": "请设定有效正数价位与风控比例",
+            "reason": "非法价格或风控参数",
         }
 
     is_long = stop < entry

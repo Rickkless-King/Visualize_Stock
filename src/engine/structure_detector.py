@@ -53,13 +53,15 @@ def detect_swing_points(
     swing_highs: list[dict[str, Any]] = []
     swing_lows: list[dict[str, Any]] = []
 
+    highs = [float(b["high"]) for b in bars]
+    lows = [float(b["low"]) for b in bars]
     for i in range(left_span, len(bars) - right_span):
-        neighbors = [*bars[i - left_span : i], *bars[i + 1 : i + 1 + right_span]]
-        cur_high = float(bars[i]["high"])
-        cur_low = float(bars[i]["low"])
+        cur_high = highs[i]
+        cur_low = lows[i]
         confirmed_time = str(bars[i + right_span]["time"])
-
-        if cur_high > max(float(b["high"]) for b in neighbors):
+        left_hi = max(highs[i - left_span : i])
+        right_hi = max(highs[i + 1 : i + 1 + right_span])
+        if cur_high > left_hi and cur_high > right_hi:
             swing_highs.append(
                 make_swing_point(
                     prefix="H",
@@ -70,7 +72,9 @@ def detect_swing_points(
                     confirmed_time=confirmed_time,
                 )
             )
-        if cur_low < min(float(b["low"]) for b in neighbors):
+        left_lo = min(lows[i - left_span : i])
+        right_lo = min(lows[i + 1 : i + 1 + right_span])
+        if cur_low < left_lo and cur_low < right_lo:
             swing_lows.append(
                 make_swing_point(
                     prefix="L",
@@ -415,6 +419,13 @@ def find_trendline_divergence(
 
     ai_pr1, ai_pr2 = float(ai_p1["price"]), float(ai_p2["price"])
     u_pr1, u_pr2 = float(u_p1["price"]), float(u_p2["price"])
+
+    if ai_i1 > ai_i2:
+        ai_i1, ai_i2 = ai_i2, ai_i1
+        ai_pr1, ai_pr2 = ai_pr2, ai_pr1
+    if u_i1 > u_i2:
+        u_i1, u_i2 = u_i2, u_i1
+        u_pr1, u_pr2 = u_pr2, u_pr1
 
     start_idx = max(min(ai_i2, u_i2), max(ai_i1, u_i1))
     for i in range(start_idx, len(bars)):

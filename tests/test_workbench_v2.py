@@ -308,10 +308,11 @@ def test_default_line_only_removed_buttons_and_dynamic_per_symbol_catalysts(tmp_
 
     client = TestClient(create_app(db_path=db_file, llm_transport=httpx.MockTransport(_mock_cat_llm)))
 
-    # 1) 默认工作表状态：line_only + maPeriods=[10, 20]
+    # 1) 默认工作表状态：1D daily + line_only + maPeriods=[]
     sheets = client.get("/api/workspace/sheets").json()["sheets"]
+    assert sheets[0]["state"]["chartMode"] == "daily"
     assert sheets[0]["state"]["chartStyle"] == "line_only"
-    assert sheets[0]["state"]["maPeriods"] == [10, 20]
+    assert sheets[0]["state"]["maPeriods"] == []
 
     # 2) 前端页面契约：默认纯折线，已移除 btnFullHistory / btnBandToggle / btnHorizonView，包含 MA 多选与双层画布
     html = client.get("/").text

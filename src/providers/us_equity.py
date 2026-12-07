@@ -1,92 +1,188 @@
-"""Stage 01 · 第 1 站：美股日线行情取数器与 23/5 交易时段归属器.
-
-全链路位置说明：
-    [外部数据源 / 本地 CSV] ──▶ fetch_daily_bars() ──▶ 交给第 2 站 bars_store.py 存入 SQLite
-
-美股 23/5 交易制度对齐说明（自美东 2026-12-06 周日晚 21:00 / 北京 12-07 周一 10:00 正式生效）：
-    • 全周运行：美东周日 21:00 ET 至周五 20:00 ET（自动按 America/New_York 切换冬/夏令时）。
-    • 每日五段切分：
-        1) night          : 21:00–24:00 ET 及 00:00–04:00 ET（夜盘 Night Session）
-        2) pre_market     : 04:00–09:30 ET（盘前）
-        3) regular        : 09:30–16:00 ET（常规盘，含官方开/收盘集合竞价，日线默认权威口径）
-        4) after_hours    : 16:00–20:00 ET（盘后）
-        5) clearing_pause : 周一至周四 20:00–21:00 ET（1 小时强制清算、除权与交易日切换停盘窗）与周末闭市
-    • 交易日归属铁律（SEC / DTCC 规则）：
-        21:00–23:59:59 ET 成交归属【下一交易日】（例如周日晚 21:30 ET 归属周一交易日，绝不生成周日 K 线）；
-        00:00–19:59:59 ET 成交归属【当日交易日】。
-"""
-
+"""Stage 01 · 第 1 站：美股日线行情取数器、全市场统一词典 (85+ 标的) 与 23/5 交易时段归属器."""
 from __future__ import annotations
 
+from collections import OrderedDict
 from datetime import datetime, timedelta
 import json
 from pathlib import Path
 import threading
 import time
 from typing import Any
-import urllib.request
 from zoneinfo import ZoneInfo
 
 from engine.resampler import load_daily_csv
 from providers.crypto_market import PAIRS as OKX_PAIRS, is_supported_okx_pair
-from providers.quote_hub import get_hub
-from storage.bars_store import US_MARKET_HOLIDAYS
+from providers.http_pool import get_http_client
+from storage.bars_store import US_EARLY_CLOSE_DATES, US_MARKET_HOLIDAYS
+from storage.market_lake import register_symbols_meta
 
 BarDict = dict[str, Any]
-DEFAULT_SAMPLE_DIR = Path(__file__).resolve().parents[2] / "data" / "sample"
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_SAMPLE_DIR = PROJECT_ROOT / "data" / "sample"
+ALIASES_YAML_PATH = PROJECT_ROOT / "config" / "aliases_sectors.yaml"
 NY_TZ = ZoneInfo("America/New_York")
 
-# 高频美股中英文简称、全称与品牌色词典（支持 NVDA / nvda / 英伟达 / Nvidia / GTLB 等任意输入方式毫秒级归一化）
+# 高频美股 + 观察池 45 股中英文简称、全称、拼音首字母与品牌色词典
 US_EQUITY_CATALOG: list[dict[str, Any]] = [
-    {"ticker": "NVDA", "name_zh": "英伟达", "name_en": "NVIDIA Corp.", "color": "#76b900", "aliases": ("nvidia", "英伟达", "老黄")},
-    {"ticker": "AAPL", "name_zh": "苹果", "name_en": "Apple Inc.", "color": "#94a3b8", "aliases": ("apple", "苹果")},
-    {"ticker": "GTLB", "name_zh": "GitLab", "name_en": "GitLab Inc.", "color": "#fc6d26", "aliases": ("gitlab", "极狐")},
-    {"ticker": "TSLA", "name_zh": "特斯拉", "name_en": "Tesla Inc.", "color": "#e31937", "aliases": ("tesla", "特斯拉")},
-    {"ticker": "MSFT", "name_zh": "微软", "name_en": "Microsoft Corp.", "color": "#00a4ef", "aliases": ("microsoft", "微软")},
-    {"ticker": "GOOGL", "name_zh": "谷歌", "name_en": "Alphabet Inc.", "color": "#4285f4", "aliases": ("google", "alphabet", "谷歌", "goog")},
-    {"ticker": "AMZN", "name_zh": "亚马逊", "name_en": "Amazon.com Inc.", "color": "#ff9900", "aliases": ("amazon", "亚马逊")},
-    {"ticker": "META", "name_zh": "Meta", "name_en": "Meta Platforms", "color": "#0668e1", "aliases": ("meta", "facebook", "脸书")},
-    {"ticker": "AMD", "name_zh": "超威半导体", "name_en": "Advanced Micro Devices", "color": "#ed1c24", "aliases": ("amd", "超威", "苏妈")},
-    {"ticker": "AVGO", "name_zh": "博通", "name_en": "Broadcom Inc.", "color": "#cc092f", "aliases": ("broadcom", "博通")},
-    {"ticker": "TSM", "name_zh": "台积电", "name_en": "Taiwan Semiconductor", "color": "#ef4444", "aliases": ("tsmc", "台积电")},
-    {"ticker": "NFLX", "name_zh": "奈飞", "name_en": "Netflix Inc.", "color": "#e50914", "aliases": ("netflix", "奈飞", "网飞")},
-    {"ticker": "PLTR", "name_zh": "Palantir", "name_en": "Palantir Technologies", "color": "#38bdf8", "aliases": ("palantir",)},
-    {"ticker": "COIN", "name_zh": "Coinbase", "name_en": "Coinbase Global", "color": "#0052ff", "aliases": ("coinbase",)},
-    {"ticker": "ORCL", "name_zh": "甲骨文", "name_en": "Oracle Corp.", "color": "#f80000", "aliases": ("oracle", "甲骨文")},
-    {"ticker": "CRM", "name_zh": "赛富时", "name_en": "Salesforce Inc.", "color": "#00a1e0", "aliases": ("salesforce", "赛富时")},
-    {"ticker": "SNOW", "name_zh": "Snowflake", "name_en": "Snowflake Inc.", "color": "#29b5e8", "aliases": ("snowflake",)},
-    {"ticker": "NOW", "name_zh": "ServiceNow", "name_en": "ServiceNow Inc.", "color": "#293e40", "aliases": ("servicenow",)},
-    {"ticker": "CVLT", "name_zh": "康沃系统", "name_en": "Commvault Systems", "color": "#ff4f64", "aliases": ("commvault", "康沃", "康沃系统")},
-    {"ticker": "RBRK", "name_zh": "Rubrik", "name_en": "Rubrik Inc.", "color": "#00b4a0", "aliases": ("rubrik",)},
-    {"ticker": "ESTC", "name_zh": "Elastic", "name_en": "Elastic N.V.", "color": "#fec514", "aliases": ("elastic", "elasticsearch")},
-    {"ticker": "MDB", "name_zh": "MongoDB", "name_en": "MongoDB Inc.", "color": "#00ed64", "aliases": ("mongodb", "mongo")},
-    {"ticker": "DDOG", "name_zh": "Datadog", "name_en": "Datadog Inc.", "color": "#632ca6", "aliases": ("datadog",)},
-    {"ticker": "MU", "name_zh": "美光科技", "name_en": "Micron Technology", "color": "#0072ce", "aliases": ("micron", "美光")},
-    {"ticker": "ARM", "name_zh": "Arm", "name_en": "Arm Holdings", "color": "#0091bd", "aliases": ("arm",)},
-    {"ticker": "BABA", "name_zh": "阿里巴巴", "name_en": "Alibaba Group", "color": "#ff6a00", "aliases": ("alibaba", "阿里巴巴", "阿里")},
-    {"ticker": "PDD", "name_zh": "拼多多", "name_en": "PDD Holdings", "color": "#e02e24", "aliases": ("pinduoduo", "temu", "拼多多")},
-    {"ticker": "SPY", "name_zh": "标普500ETF", "name_en": "SPDR S&P 500 ETF", "color": "#10b981", "aliases": ("sp500", "标普500", "标普"), "is_etf": True},
-    {"ticker": "QQQ", "name_zh": "纳指100ETF", "name_en": "Invesco QQQ Trust", "color": "#8b5cf6", "aliases": ("nasdaq100", "纳斯达克", "纳指"), "is_etf": True},
+    {"ticker": "NVDA", "name_zh": "英伟达", "name_en": "NVIDIA Corp.", "pinyin_initials": "ywd", "color": "#76b900", "aliases": ("nvidia", "英伟达", "老黄")},
+    {"ticker": "AAPL", "name_zh": "苹果", "name_en": "Apple Inc.", "pinyin_initials": "pg", "color": "#94a3b8", "aliases": ("apple", "苹果")},
+    {"ticker": "GTLB", "name_zh": "GitLab", "name_en": "GitLab Inc.", "pinyin_initials": "gtlb", "color": "#fc6d26", "aliases": ("gitlab", "极狐")},
+    {"ticker": "TSLA", "name_zh": "特斯拉", "name_en": "Tesla Inc.", "pinyin_initials": "tsl", "color": "#e31937", "aliases": ("tesla", "特斯拉")},
+    {"ticker": "MSFT", "name_zh": "微软", "name_en": "Microsoft Corp.", "pinyin_initials": "wr", "color": "#00a4ef", "aliases": ("microsoft", "微软")},
+    {"ticker": "GOOGL", "name_zh": "谷歌A", "name_en": "Alphabet Inc.", "pinyin_initials": "gg", "color": "#4285f4", "aliases": ("google", "alphabet", "谷歌", "googl")},
+    {"ticker": "GOOG", "name_zh": "谷歌C", "name_en": "Alphabet Inc. Class C", "pinyin_initials": "ggc", "color": "#4285f4", "aliases": ("goog", "谷歌c")},
+    {"ticker": "AMZN", "name_zh": "亚马逊", "name_en": "Amazon.com Inc.", "pinyin_initials": "ymx", "color": "#ff9900", "aliases": ("amazon", "亚马逊")},
+    {"ticker": "META", "name_zh": "Meta", "name_en": "Meta Platforms", "pinyin_initials": "meta", "color": "#0668e1", "aliases": ("meta", "facebook", "脸书")},
+    {"ticker": "AMD", "name_zh": "超威半导体", "name_en": "Advanced Micro Devices", "pinyin_initials": "cwbdt", "color": "#ed1c24", "aliases": ("amd", "超威", "苏妈")},
+    {"ticker": "AVGO", "name_zh": "博通", "name_en": "Broadcom Inc.", "pinyin_initials": "bt", "color": "#cc092f", "aliases": ("broadcom", "博通")},
+    {"ticker": "TSM", "name_zh": "台积电", "name_en": "Taiwan Semiconductor", "pinyin_initials": "tjd", "color": "#ef4444", "aliases": ("tsmc", "台积电")},
+    {"ticker": "NFLX", "name_zh": "奈飞", "name_en": "Netflix Inc.", "pinyin_initials": "nf", "color": "#e50914", "aliases": ("netflix", "奈飞", "网飞")},
+    {"ticker": "PLTR", "name_zh": "Palantir", "name_en": "Palantir Technologies", "pinyin_initials": "pltr", "color": "#38bdf8", "aliases": ("palantir", "帕兰提尔")},
+    {"ticker": "COIN", "name_zh": "Coinbase", "name_en": "Coinbase Global", "pinyin_initials": "coin", "color": "#0052ff", "aliases": ("coinbase",)},
+    {"ticker": "ORCL", "name_zh": "甲骨文", "name_en": "Oracle Corp.", "pinyin_initials": "jgw", "color": "#f80000", "aliases": ("oracle", "甲骨文")},
+    {"ticker": "CRM", "name_zh": "赛富时", "name_en": "Salesforce Inc.", "pinyin_initials": "sfs", "color": "#00a1e0", "aliases": ("salesforce", "赛富时")},
+    {"ticker": "SNOW", "name_zh": "Snowflake", "name_en": "Snowflake Inc.", "pinyin_initials": "snow", "color": "#29b5e8", "aliases": ("snowflake", "雪花")},
+    {"ticker": "NOW", "name_zh": "ServiceNow", "name_en": "ServiceNow Inc.", "pinyin_initials": "now", "color": "#293e40", "aliases": ("servicenow",)},
+    {"ticker": "CVLT", "name_zh": "康沃系统", "name_en": "Commvault Systems", "pinyin_initials": "kwxt", "color": "#ff4f64", "aliases": ("commvault", "康沃", "康沃系统")},
+    {"ticker": "RBRK", "name_zh": "Rubrik", "name_en": "Rubrik Inc.", "pinyin_initials": "rbrk", "color": "#00b4a0", "aliases": ("rubrik",)},
+    {"ticker": "ESTC", "name_zh": "Elastic", "name_en": "Elastic N.V.", "pinyin_initials": "estc", "color": "#fec514", "aliases": ("elastic", "elasticsearch")},
+    {"ticker": "MDB", "name_zh": "MongoDB", "name_en": "MongoDB Inc.", "pinyin_initials": "mdb", "color": "#00ed64", "aliases": ("mongodb", "mongo")},
+    {"ticker": "DDOG", "name_zh": "Datadog", "name_en": "Datadog Inc.", "pinyin_initials": "ddog", "color": "#632ca6", "aliases": ("datadog",)},
+    {"ticker": "PANW", "name_zh": "派拓网络", "name_en": "Palo Alto Networks", "pinyin_initials": "ptwl", "color": "#fa582d", "aliases": ("palo alto", "派拓", "panw")},
+    {"ticker": "CRWD", "name_zh": "CrowdStrike", "name_en": "CrowdStrike Holdings", "pinyin_initials": "crwd", "color": "#e01e5a", "aliases": ("crowdstrike", "众击")},
+    {"ticker": "NET", "name_zh": "Cloudflare", "name_en": "Cloudflare Inc.", "pinyin_initials": "net", "color": "#f38020", "aliases": ("cloudflare",)},
+    {"ticker": "BE", "name_zh": "Bloom能源", "name_en": "Bloom Energy Corp.", "pinyin_initials": "be", "color": "#10b981", "aliases": ("bloom", "bloom energy")},
+    {"ticker": "IREN", "name_zh": "Iris能源", "name_en": "IREN Limited", "pinyin_initials": "iren", "color": "#38bdf8", "aliases": ("iris energy", "iren")},
+    {"ticker": "NBIS", "name_zh": "Nebius", "name_en": "Nebius Group N.V.", "pinyin_initials": "nbis", "color": "#6366f1", "aliases": ("nebius",)},
+    {"ticker": "CRWV", "name_zh": "CoreWeave", "name_en": "CoreWeave Inc.", "pinyin_initials": "crwv", "color": "#0ea5e9", "aliases": ("coreweave",)},
+    {"ticker": "GEV", "name_zh": "GE Vernova", "name_en": "GE Vernova Inc.", "pinyin_initials": "gev", "color": "#14b8a6", "aliases": ("ge vernova", "通用能源")},
+    {"ticker": "OKLO", "name_zh": "Oklo核能", "name_en": "Oklo Inc.", "pinyin_initials": "oklo", "color": "#f59e0b", "aliases": ("oklo", "微核能")},
+    {"ticker": "VEEV", "name_zh": "Veeva系统", "name_en": "Veeva Systems Inc.", "pinyin_initials": "veev", "color": "#f59e0b", "aliases": ("veeva",)},
+    {"ticker": "MSTR", "name_zh": "微策略", "name_en": "Strategy Inc.", "pinyin_initials": "wcl", "color": "#d9232e", "aliases": ("microstrategy", "微策略", "strategy")},
+    {"ticker": "TEM", "name_zh": "Tempus AI", "name_en": "Tempus AI Inc.", "pinyin_initials": "tem", "color": "#8b5cf6", "aliases": ("tempus",)},
+    {"ticker": "KO", "name_zh": "可口可乐", "name_en": "The Coca-Cola Company", "pinyin_initials": "kkkl", "color": "#f40009", "aliases": ("coca-cola", "coke", "可口可乐")},
+    {"ticker": "GFS", "name_zh": "格芯", "name_en": "GlobalFoundries Inc.", "pinyin_initials": "gx", "color": "#f97316", "aliases": ("globalfoundries", "格芯")},
+    {"ticker": "NOK", "name_zh": "诺基亚", "name_en": "Nokia Oyj", "pinyin_initials": "njy", "color": "#005aff", "aliases": ("nokia", "诺基亚")},
+    {"ticker": "DELL", "name_zh": "戴尔科技", "name_en": "Dell Technologies", "pinyin_initials": "dekj", "color": "#007db8", "aliases": ("dell", "戴尔")},
+    {"ticker": "GLW", "name_zh": "康宁", "name_en": "Corning Incorporated", "pinyin_initials": "kn", "color": "#0072ce", "aliases": ("corning", "康宁")},
+    {"ticker": "LITE", "name_zh": "Lumentum", "name_en": "Lumentum Holdings", "pinyin_initials": "lite", "color": "#38bdf8", "aliases": ("lumentum",)},
+    {"ticker": "ANT", "name_zh": "ANT", "name_en": "ANT Watchlist Ticker", "pinyin_initials": "ant", "color": "#64748b", "aliases": ()},
+    {"ticker": "DRAM", "name_zh": "DRAM", "name_en": "DRAM Watchlist Ticker", "pinyin_initials": "dram", "color": "#64748b", "aliases": ()},
+    {"ticker": "MUU", "name_zh": "2倍做多美光ETF", "name_en": "Direxion Daily MU Bull 2X", "pinyin_initials": "muu", "color": "#0072ce", "aliases": ()},
+    {"ticker": "CBRS", "name_zh": "CBRS", "name_en": "CBRS Watchlist Ticker", "pinyin_initials": "cbrs", "color": "#64748b", "aliases": ()},
+    {"ticker": "MU", "name_zh": "美光科技", "name_en": "Micron Technology", "pinyin_initials": "mgkj", "color": "#0072ce", "aliases": ("micron", "美光")},
+    {"ticker": "ARM", "name_zh": "Arm", "name_en": "Arm Holdings", "pinyin_initials": "arm", "color": "#0091bd", "aliases": ("arm",)},
+    {"ticker": "BABA", "name_zh": "阿里巴巴", "name_en": "Alibaba Group", "pinyin_initials": "albb", "color": "#ff6a00", "aliases": ("alibaba", "阿里巴巴", "阿里")},
+    {"ticker": "PDD", "name_zh": "拼多多", "name_en": "PDD Holdings", "pinyin_initials": "pdd", "color": "#e02e24", "aliases": ("pinduoduo", "temu", "拼多多")},
+    {"ticker": "SPY", "name_zh": "标普500ETF", "name_en": "SPDR S&P 500 ETF", "pinyin_initials": "bp500", "color": "#10b981", "aliases": ("sp500", "标普500", "标普"), "is_etf": True},
+    {"ticker": "QQQ", "name_zh": "纳指100ETF", "name_en": "Invesco QQQ Trust", "pinyin_initials": "nz100", "color": "#8b5cf6", "aliases": ("nasdaq100", "纳斯达克", "纳指"), "is_etf": True},
+    {"ticker": "USO", "name_zh": "美国原油ETF", "name_en": "United States Oil Fund", "pinyin_initials": "mgyy", "color": "#f59e0b", "aliases": ("oil", "原油"), "is_etf": True},
+    {"ticker": "IGV", "name_zh": "北美软件ETF", "name_en": "iShares Expanded Tech-Software ETF", "pinyin_initials": "bmrj", "color": "#38bdf8", "aliases": ("software etf", "软件etf"), "is_etf": True},
+    {"ticker": "XLV", "name_zh": "医疗保健ETF", "name_en": "Health Care Select Sector SPDR", "pinyin_initials": "ylbj", "color": "#10b981", "aliases": ("healthcare etf", "医疗etf"), "is_etf": True},
+    {"ticker": "XLF", "name_zh": "金融行业ETF", "name_en": "Financial Select Sector SPDR", "pinyin_initials": "jrhy", "color": "#3b82f6", "aliases": ("financial etf", "金融etf"), "is_etf": True},
 ]
 
 CRYPTO_CATALOG: list[dict[str, Any]] = [
-    {"ticker": "BTC-USDT", "name_zh": "比特币", "name_en": "Bitcoin Spot", "color": "#f7931a", "aliases": ("btc", "bitcoin", "比特币", "大饼")},
-    {"ticker": "ETH-USDT", "name_zh": "以太坊", "name_en": "Ethereum Spot", "color": "#627eea", "aliases": ("eth", "ethereum", "以太坊")},
-    {"ticker": "SOL-USDT", "name_zh": "Solana", "name_en": "Solana Spot", "color": "#14f195", "aliases": ("sol", "solana", "索拉纳")},
-    {"ticker": "XNVDA-USDT", "name_zh": "英伟达代币", "name_en": "NVIDIA Tokenized Stock", "color": "#76b900", "aliases": ("xnvda",)},
-    {"ticker": "XAAPL-USDT", "name_zh": "苹果代币", "name_en": "Apple Tokenized Stock", "color": "#94a3b8", "aliases": ("xaapl",)},
-    {"ticker": "XTSLA-USDT", "name_zh": "特斯拉代币", "name_en": "Tesla Tokenized Stock", "color": "#e31937", "aliases": ("xtsla",)},
+    {"ticker": "BTC-USDT", "name_zh": "比特币", "name_en": "Bitcoin Spot", "pinyin_initials": "btb", "color": "#f7931a", "aliases": ("btc", "bitcoin", "比特币", "大饼")},
+    {"ticker": "ETH-USDT", "name_zh": "以太坊", "name_en": "Ethereum Spot", "pinyin_initials": "ytf", "color": "#627eea", "aliases": ("eth", "ethereum", "以太坊")},
+    {"ticker": "SOL-USDT", "name_zh": "Solana", "name_en": "Solana Spot", "pinyin_initials": "sol", "color": "#14f195", "aliases": ("sol", "solana", "索拉纳")},
+    {"ticker": "XNVDA-USDT", "name_zh": "英伟达代币", "name_en": "NVIDIA Tokenized Stock", "pinyin_initials": "ywddb", "color": "#76b900", "aliases": ("xnvda",)},
+    {"ticker": "XAAPL-USDT", "name_zh": "苹果代币", "name_en": "Apple Tokenized Stock", "pinyin_initials": "pgdb", "color": "#94a3b8", "aliases": ("xaapl",)},
+    {"ticker": "XTSLA-USDT", "name_zh": "特斯拉代币", "name_en": "Tesla Tokenized Stock", "pinyin_initials": "tsldb", "color": "#e31937", "aliases": ("xtsla",)},
 ]
 
-_ALIAS_TO_META: dict[str, dict[str, Any]] = {}
+
+def _load_yaml_sector_items() -> list[dict[str, Any]]:
+    """Zero-dependency fast parser for config/aliases_sectors.yaml."""
+    if not ALIASES_YAML_PATH.is_file():
+        return []
+    items: list[dict[str, Any]] = []
+    cur: dict[str, Any] | None = None
+    for raw_line in ALIASES_YAML_PATH.read_text(encoding="utf-8").splitlines():
+        line = raw_line.rstrip()
+        if not line or line.lstrip().startswith("#"):
+            continue
+        if line.startswith("  - "):
+            if cur:
+                items.append(cur)
+            cur = {}
+            line = "    " + line[4:]
+        if cur is None or ":" not in line or not line.startswith("    "):
+            continue
+        k, v = line.strip().split(":", 1)
+        k = k.strip()
+        v = v.strip()
+        if v.startswith('"') and v.endswith('"'):
+            val: Any = v[1:-1]
+        elif v == "true":
+            val = True
+        elif v == "false":
+            val = False
+        elif v == "null":
+            val = None
+        elif v.startswith("["):
+            try:
+                val = json.loads(v)
+            except Exception:
+                val = []
+        elif v.startswith("{"):
+            continue
+        else:
+            try:
+                val = float(v) if "." in v else int(v)
+            except ValueError:
+                val = v
+        cur[k] = val
+    if cur:
+        items.append(cur)
+    return items
+
+
+# Merge YAML 63-ticker universe with US_EQUITY_CATALOG
+_MERGED_US_BY_TICKER: dict[str, dict[str, Any]] = {}
 for _item in US_EQUITY_CATALOG:
+    _MERGED_US_BY_TICKER[_item["ticker"]] = dict(_item)
+
+for _y in _load_yaml_sector_items():
+    _tk = str(_y.get("ticker") or "").upper().strip()
+    if not _tk:
+        continue
+    existing = _MERGED_US_BY_TICKER.get(_tk)
+    if existing:
+        existing.setdefault("sector", _y.get("sector", ""))
+        existing.setdefault("is_xlk_holding", bool(_y.get("is_xlk_holding", False)))
+        existing.setdefault("themes", _y.get("themes") or [])
+        existing.setdefault("approx_market_cap_b", _y.get("approx_market_cap_b"))
+        if not existing.get("pinyin_initials") and _y.get("pinyin_initials"):
+            existing["pinyin_initials"] = _y["pinyin_initials"]
+    else:
+        _MERGED_US_BY_TICKER[_tk] = {
+            "ticker": _tk,
+            "name_zh": str(_y.get("name_zh") or _tk),
+            "name_en": str(_y.get("name_en") or _tk),
+            "pinyin_initials": str(_y.get("pinyin_initials") or _tk.lower()),
+            "color": "#3b82f6",
+            "aliases": tuple(x for x in (str(_y.get("pinyin_initials") or "").lower(),) if x),
+            "is_etf": _y.get("sector") == "ETF",
+            "sector": str(_y.get("sector") or ""),
+            "is_xlk_holding": bool(_y.get("is_xlk_holding", False)),
+            "themes": _y.get("themes") or [],
+            "approx_market_cap_b": _y.get("approx_market_cap_b"),
+        }
+
+UNIFIED_US_CATALOG: list[dict[str, Any]] = list(_MERGED_US_BY_TICKER.values())
+
+_ALIAS_TO_META: dict[str, dict[str, Any]] = {}
+for _item in UNIFIED_US_CATALOG:
     _t = _item["ticker"].lower()
     _ALIAS_TO_META[_t] = _item
     _ALIAS_TO_META[f"us:{_t}"] = _item
     _ALIAS_TO_META[_item["name_zh"].lower()] = _item
     _ALIAS_TO_META[_item["name_en"].lower()] = _item
-    for _al in _item["aliases"]:
-        _ALIAS_TO_META[_al.lower()] = _item
+    if _item.get("pinyin_initials"):
+        _ALIAS_TO_META[_item["pinyin_initials"].lower()] = _item
+    for _al in _item.get("aliases") or ():
+        _ALIAS_TO_META[str(_al).lower()] = _item
 
 _CRYPTO_ALIAS_TO_META: dict[str, dict[str, Any]] = {}
 for _item in CRYPTO_CATALOG:
@@ -95,12 +191,78 @@ for _item in CRYPTO_CATALOG:
     _CRYPTO_ALIAS_TO_META[f"okx:{_t}"] = _item
     _CRYPTO_ALIAS_TO_META[_item["name_zh"].lower()] = _item
     _CRYPTO_ALIAS_TO_META[_item["name_en"].lower()] = _item
-    for _al in _item["aliases"]:
-        _CRYPTO_ALIAS_TO_META[_al.lower()] = _item
+    if _item.get("pinyin_initials"):
+        _CRYPTO_ALIAS_TO_META[_item["pinyin_initials"].lower()] = _item
+    for _al in _item.get("aliases") or ():
+        _ALIAS = str(_al).lower()
+        _CRYPTO_ALIAS_TO_META[_ALIAS] = _item
+
+# Hydrate DuckDB Lake symbols_meta table once at import
+try:
+    register_symbols_meta(
+        [
+            *[
+                {
+                    "symbol": f"US:{it['ticker']}",
+                    "ticker": it["ticker"],
+                    "market": "US",
+                    "asset_class": "etf" if it.get("is_etf") or it.get("sector") == "ETF" else "us_equity",
+                    "name_zh": it.get("name_zh", ""),
+                    "name_en": it.get("name_en", ""),
+                    "pinyin_initials": it.get("pinyin_initials", ""),
+                    "sector": it.get("sector") or ("ETF" if it.get("is_etf") else "Technology"),
+                    "is_xlk_holding": bool(it.get("is_xlk_holding", False)),
+                    "themes": it.get("themes") or [],
+                    "approx_market_cap_b": it.get("approx_market_cap_b"),
+                    "currency": "USD",
+                }
+                for it in UNIFIED_US_CATALOG
+            ],
+            *[
+                {
+                    "symbol": f"OKX:{it['ticker']}",
+                    "ticker": it["ticker"],
+                    "market": "OKX",
+                    "asset_class": "crypto_spot",
+                    "name_zh": it.get("name_zh", ""),
+                    "name_en": it.get("name_en", ""),
+                    "pinyin_initials": it.get("pinyin_initials", ""),
+                    "sector": "Crypto",
+                    "is_xlk_holding": False,
+                    "themes": ["Crypto"],
+                    "approx_market_cap_b": None,
+                    "currency": "USDT",
+                }
+                for it in CRYPTO_CATALOG
+            ],
+        ]
+    )
+except Exception:
+    pass
+
+
+def get_unified_alias_items() -> list[dict[str, Any]]:
+    """Return canonical list of symbol metadata dicts for screener / search / Lakebase."""
+    out: list[dict[str, Any]] = []
+    for it in UNIFIED_US_CATALOG:
+        out.append(
+            {
+                "symbol": f"US:{it['ticker']}",
+                "ticker": it["ticker"],
+                "name_en": it.get("name_en", it["ticker"]),
+                "name_zh": it.get("name_zh", it["ticker"]),
+                "pinyin_initials": it.get("pinyin_initials", ""),
+                "sector": it.get("sector") or ("ETF" if it.get("is_etf") else "Technology"),
+                "is_xlk_holding": bool(it.get("is_xlk_holding", False)),
+                "themes": it.get("themes") or [],
+                "approx_market_cap_b": it.get("approx_market_cap_b"),
+            }
+        )
+    return out
 
 
 def normalize_symbol(symbol: str) -> tuple[str, str]:
-    """统一标的标识：支持美股简称 ('NVDA'/'英伟达') 及 OKX 现货/股票代币 ('BTC-USDT'/'比特币')."""
+    """统一标的标识：支持美股简称 ('NVDA'/'英伟达'/'ywd') 及 OKX 现货/股票代币 ('BTC-USDT'/'比特币')."""
     raw = (symbol or "").strip()
     if not raw:
         return "", ""
@@ -114,8 +276,7 @@ def normalize_symbol(symbol: str) -> tuple[str, str]:
     if low in _ALIAS_TO_META:
         tk = _ALIAS_TO_META[low]["ticker"]
         return f"US:{tk}", tk
-    # 前缀模糊匹配英文公司名（如输入 'Nvidia Corp'）
-    for item in US_EQUITY_CATALOG:
+    for item in UNIFIED_US_CATALOG:
         if low == item["name_en"].split()[0].lower():
             tk = item["ticker"]
             return f"US:{tk}", tk
@@ -151,8 +312,7 @@ def get_asset_profile(symbol: str) -> dict[str, Any]:
             "monogram": "--",
             "brand_color": "#64748b",
         }
-    is_okx = norm_sym.startswith("OKX:")
-    if is_okx:
+    if norm_sym.startswith("OKX:"):
         is_tokenized = ticker.startswith("X") and "-USDT" in ticker
         hit = _CRYPTO_ALIAS_TO_META.get(ticker.lower()) or {}
         base_code = ticker.split("-", 1)[0][:2]
@@ -172,7 +332,7 @@ def get_asset_profile(symbol: str) -> dict[str, Any]:
         }
 
     hit = _ALIAS_TO_META.get(ticker.lower()) or {}
-    is_etf = bool(hit.get("is_etf")) or ticker in {"SPY", "QQQ", "IWM", "DIA", "XLK", "SOXX"}
+    is_etf = bool(hit.get("is_etf")) or hit.get("sector") == "ETF" or ticker in {"SPY", "QQQ", "IWM", "DIA", "XLK", "SOXX", "USO", "IGV", "XLV", "XLF"}
     return {
         "symbol": norm_sym,
         "ticker": ticker,
@@ -208,8 +368,8 @@ def get_symbol_meta(symbol: str) -> dict[str, Any]:
     if norm_sym.startswith("OKX:"):
         hit = _CRYPTO_ALIAS_TO_META.get(ticker.lower())
         pair_meta = OKX_PAIRS.get(ticker)
-        name_zh = (hit["name_zh"] if hit else (pair_meta[0] if pair_meta else ticker))
-        name_en = (hit["name_en"] if hit else (pair_meta[1] if pair_meta else f"{ticker} Spot"))
+        name_zh = hit["name_zh"] if hit else (pair_meta[0] if pair_meta else ticker)
+        name_en = hit["name_en"] if hit else (pair_meta[1] if pair_meta else f"{ticker} Spot")
         return {
             "symbol": norm_sym,
             "ticker": ticker,
@@ -251,18 +411,24 @@ def get_symbol_meta(symbol: str) -> dict[str, Any]:
 
 
 def search_symbols(query: str = "", limit: int = 8) -> list[dict[str, Any]]:
-    """按代码、中文名、英文名跨市场搜索候选美股、ETF 与加密现货列表."""
+    """按代码、中文名、英文名、拼音首字母跨市场搜索候选美股、ETF 与加密现货列表."""
     q = (query or "").strip()
     if not q:
-        defaults = [get_symbol_meta(item["ticker"]) for item in US_EQUITY_CATALOG[: max(1, limit - 2)]]
+        defaults = [get_symbol_meta(item["ticker"]) for item in UNIFIED_US_CATALOG[: max(1, limit - 2)]]
         defaults.extend(get_symbol_meta(item["ticker"]) for item in CRYPTO_CATALOG[:2])
         return defaults[:limit]
     q_low = q.lower()
     matches: list[dict[str, Any]] = []
     seen: set[str] = set()
-    for item in [*US_EQUITY_CATALOG, *CRYPTO_CATALOG]:
-        haystack = [item["ticker"].lower(), item["name_zh"].lower(), item["name_en"].lower(), *item["aliases"]]
-        if any(q_low in h for h in haystack):
+    for item in [*UNIFIED_US_CATALOG, *CRYPTO_CATALOG]:
+        haystack = [
+            item["ticker"].lower(),
+            item["name_zh"].lower(),
+            item["name_en"].lower(),
+            str(item.get("pinyin_initials") or "").lower(),
+            *[str(a).lower() for a in (item.get("aliases") or ())],
+        ]
+        if any(q_low in h for h in haystack if h):
             seen.add(item["ticker"])
             matches.append(get_symbol_meta(item["ticker"]))
             if len(matches) >= limit:
@@ -279,7 +445,7 @@ def classify_us_session(
     ts: int | float,
     holidays: set[str] | None = None,
 ) -> str:
-    """按 Nasdaq / NYSE Arca 23/5 美东挂钟与节假日日历，切分秒级时间戳所属子时段."""
+    """按 Nasdaq / NYSE Arca 23/5 美东挂钟、法定假日及半日早盘收盘表切分秒级时段."""
     known_holidays = US_MARKET_HOLIDAYS if holidays is None else holidays
     dt_et = datetime.fromtimestamp(ts, tz=NY_TZ)
     minutes = dt_et.hour * 60 + dt_et.minute
@@ -288,15 +454,25 @@ def classify_us_session(
     if 20 * 60 <= minutes < 21 * 60:
         return "clearing_pause"
 
-    # 21:00 ET 开启的夜盘在制度上隶属下一日历日；若该目标日为周末或全天法定假日，则对应时段闭市
+    # 21:00 ET 开启的夜盘隶属下一日历日；若该目标日为周末或全天法定假日，则对应时段闭市
     nominal_date = dt_et.date() + timedelta(days=1) if dt_et.hour >= 21 else dt_et.date()
-    if nominal_date.weekday() >= 5 or nominal_date.strftime("%Y-%m-%d") in known_holidays:
+    nominal_iso = nominal_date.strftime("%Y-%m-%d")
+    if nominal_date.weekday() >= 5 or nominal_iso in known_holidays:
         return "clearing_pause"
 
     if minutes >= 21 * 60 or minutes < 4 * 60:
         return "night"
     if minutes < 9 * 60 + 30:
         return "pre_market"
+
+    # 半日早盘休市（如感恩节次日、平安夜）：常规盘 13:00 ET 收盘，盘后至 17:00 ET，17:00-21:00 闭市清算
+    if nominal_iso in US_EARLY_CLOSE_DATES:
+        if minutes < 13 * 60:
+            return "regular"
+        if minutes < 17 * 60:
+            return "after_hours"
+        return "clearing_pause"
+
     if minutes < 16 * 60:
         return "regular"
     return "after_hours"
@@ -306,21 +482,14 @@ def resolve_us_trade_date(
     ts: int | float,
     holidays: set[str] | None = None,
 ) -> str:
-    """将 UTC 秒级时间戳转换为美股法定交易日 (Trade Date, 'YYYY-MM-DD').
-
-    严格遵循 Nasdaq / NYSE Arca 23/5 与 DTCC 清算归属规则：
-    - 美东 21:00–23:59:59 的夜盘成交（如周日晚 21:30 或周一晚 21:30）归属下一日历交易日；
-    - 美东 20:00–21:00 清算窗内或周末/法定假日的盘外事件时间戳，自动顺延至最近开市交易日。
-    """
+    """将 UTC 秒级时间戳转换为美股法定交易日 (Trade Date, 'YYYY-MM-DD')."""
     known_holidays = US_MARKET_HOLIDAYS if holidays is None else holidays
     dt_et = datetime.fromtimestamp(ts, tz=NY_TZ)
     candidate = dt_et.date()
 
-    # 20:00 ET 当日日间盘已彻底封账，20:00–24:00（含 21:00 开启的新一轮夜盘）归入下一日历日
     if dt_et.hour >= 20:
         candidate += timedelta(days=1)
 
-    # 若落入周六、周日或美股全天法定休市日，顺延至下一个有效开市交易日
     while candidate.weekday() >= 5 or candidate.strftime("%Y-%m-%d") in known_holidays:
         candidate += timedelta(days=1)
 
@@ -363,7 +532,7 @@ def fetch_daily_bars(
     sample_dir: Path | None = None,
     prefer_offline: bool = False,
 ) -> list[BarDict]:
-    """获取指定美股的已收盘日线序列；联网环境下默认拉取最新真实日线，断网或指定 prefer_offline 时使用本地样例."""
+    """获取指定美股的已收盘日线序列；联网环境下复用连接池拉取真实日线."""
     _, ticker = normalize_symbol(symbol)
     base_dir = sample_dir or DEFAULT_SAMPLE_DIR
     csv_file = base_dir / f"{ticker.lower()}_daily.csv"
@@ -372,11 +541,10 @@ def fetch_daily_bars(
         return load_daily_csv(csv_file)
 
     url = f"https://query1.finance.yahoo.com/v8/finance/chart/{ticker}?interval=1d&range=1y"
-    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (VisualizeStock/2.0)"})
     try:
-        with urllib.request.urlopen(req, timeout=8) as resp:
-            payload = json.loads(resp.read().decode("utf-8"))
-        bars = parse_yahoo_chart_payload(payload)
+        resp = get_http_client().get(url, timeout=8.0)
+        resp.raise_for_status()
+        bars = parse_yahoo_chart_payload(resp.json())
         if bars:
             return bars
     except Exception:
@@ -390,19 +558,17 @@ CNBC_EXT_QUOTE_URL = (
     "https://quote.cnbc.com/quote-html-webservice/restQuote/symbolType/symbol"
     "?symbols={symbols}&requestMethod=itv&noform=1&partnerId=2&fund=1&exthrs=1&output=json"
 )
-_EXT_QUOTE_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
-# 在途报价缓存：TTL 内直接返回；超过 TTL 但未过 STALE 窗口则先返回旧值、后台刷新。
-# 为什么需要 STALE 窗口：Cloud Run 默认对空闲实例节流 CPU，后台枢纽线程可能拿不到
-# CPU，此时同步打上游会让每个 /api/bars 白等 2 秒；宁可给几秒前的真实价，也不阻塞。
+_CACHE_LOCK = threading.Lock()
+_EXT_QUOTE_CACHE: OrderedDict[str, tuple[float, dict[str, Any]]] = OrderedDict()
 _EXT_QUOTE_TTL_SECONDS = 8.0
-_EXT_QUOTE_STALE_SECONDS = 180.0
-# 5 分钟分时序列走 30 秒长缓存：它本来就不是秒级数据，高频重拉只会被上游限流。
-_INTRADAY_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+_INTRADAY_CACHE: OrderedDict[str, tuple[float, dict[str, Any]]] = OrderedDict()
 _INTRADAY_TTL_SECONDS = 30.0
+_YAHOO_FULLDAY_CACHE: OrderedDict[str, tuple[float, float]] = OrderedDict()
+_YAHOO_FULLDAY_TTL = 3.0
+_YAHOO_FULLDAY_URL = "https://query1.finance.yahoo.com/v8/finance/chart/{ticker}?interval=1d&range=1d"
 
 
 def _to_price(raw: Any) -> float | None:
-    """把上游的 '137.06' / '+1.26%' / 空值 统一清洗为 float，失败返回 None."""
     try:
         return float(str(raw).replace(",", "").replace("%", "").replace("+", "").strip())
     except (TypeError, ValueError):
@@ -410,29 +576,18 @@ def _to_price(raw: Any) -> float | None:
 
 
 def fetch_us_extended_quote(ticker: str, timeout: float = 5.0) -> dict[str, Any]:
-    """拉取含盘前 / 盘后 / 夜盘（21:00–04:00 ET）的在途成交价.
-
-    为什么必须另取一路源：Yahoo v8 chart 的 `includePrePost` 只覆盖 04:00–20:00 ET，
-    21:00–04:00 ET 的夜盘整段没有数据，且 meta 里根本没有 postMarketPrice / preMarketPrice
-    字段（仅有 regularMarketPrice 与 fulldayPrice），沿用会让夜盘「交易中」却报前收盘。
-    """
+    """单标的兜底报价抓取（严格按当前交易时段选择常规盘 vs 盘前/盘后/夜盘字段）."""
     clean_tk = ticker.upper().removeprefix("US:").strip()
     now = time.monotonic()
-    cached = _EXT_QUOTE_CACHE.get(clean_tk)
-    if cached:
-        age = now - cached[0]
-        if age < _EXT_QUOTE_TTL_SECONDS:
-            return dict(cached[1])
-        if age < _EXT_QUOTE_STALE_SECONDS:
-            threading.Thread(target=_refresh_ext_quote_bg, args=(clean_tk,), daemon=True).start()
+    with _CACHE_LOCK:
+        cached = _EXT_QUOTE_CACHE.get(clean_tk)
+        if cached and (now - cached[0]) < _EXT_QUOTE_TTL_SECONDS:
+            _EXT_QUOTE_CACHE.move_to_end(clean_tk)
             return dict(cached[1])
 
-    req = urllib.request.Request(
-        CNBC_EXT_QUOTE_URL.format(symbols=clean_tk),
-        headers={"User-Agent": "Mozilla/5.0 (VisualizeStock/2.0)"},
-    )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        payload = json.loads(resp.read().decode("utf-8"))
+    resp = get_http_client().get(CNBC_EXT_QUOTE_URL.format(symbols=clean_tk), timeout=timeout)
+    resp.raise_for_status()
+    payload = resp.json()
     quotes = ((payload.get("FormattedQuoteResult") or {}).get("FormattedQuote") or [])
     head = quotes[0] if quotes else {}
     ext = head.get("ExtendedMktQuote") or {}
@@ -451,85 +606,76 @@ def fetch_us_extended_quote(ticker: str, timeout: float = 5.0) -> dict[str, Any]
         )
     if regular_last and regular_last > 0:
         result["regular_last"] = round(regular_last, 2)
-    # 扩展时段报价存在时优先用它，否则用常规盘报价；具体时段由调用方决定。
-    if result.get("extended_type") and result.get("extended_last"):
+
+    sess = classify_us_session(time.time())
+    if sess == "regular" and result.get("regular_last"):
+        result["last_price"] = result["regular_last"]
+        result["source"] = "cnbc_regular"
+    elif result.get("extended_type") and result.get("extended_last"):
         result["last_price"] = result["extended_last"]
         result["source"] = "cnbc_extended"
     elif result.get("regular_last"):
         result["last_price"] = result["regular_last"]
         result["source"] = "cnbc_regular"
-    if len(_EXT_QUOTE_CACHE) > 512:
-        _EXT_QUOTE_CACHE.clear()
-    _EXT_QUOTE_CACHE[clean_tk] = (time.monotonic(), dict(result))
+
+    with _CACHE_LOCK:
+        _EXT_QUOTE_CACHE[clean_tk] = (time.monotonic(), dict(result))
+        _EXT_QUOTE_CACHE.move_to_end(clean_tk)
+        while len(_EXT_QUOTE_CACHE) > 512:
+            _EXT_QUOTE_CACHE.popitem(last=False)
     return result
 
 
-_YAHOO_FULLDAY_CACHE: dict[str, tuple[float, float]] = {}
-_YAHOO_FULLDAY_TTL = 3.0
-_YAHOO_FULLDAY_URL = "https://query1.finance.yahoo.com/v8/finance/chart/{ticker}?interval=1d&range=1d"
-
-
 def fetch_yahoo_fullday(ticker: str, timeout: float = 4.0) -> float | None:
-    """取 Yahoo 的 meta.fulldayPrice —— 即网页上标为 Overnight 的那个数.
-
-    为什么主用它：Yahoo 这个字段是「含夜盘的当日最新成交价」，与移动端券商
-    （USmart 等）显示的口径一致；而 regularMarketPrice 永远停在 16:00 收盘，
-    postMarketPrice 停在 20:00 前后，都当不了夜盘现价。
-
-    代价：这是一个按标的的单请求（约 1.3KB），没有批量接口，
-    所以只给当前活跃标的用，全池广度仍由 CNBC 批量快照兜着。
-    """
+    """读取 Yahoo meta.fulldayPrice（含夜盘与盘前盘后；LRU 线程安全缓存）."""
     clean_tk = ticker.upper().removeprefix("US:").strip()
     now = time.monotonic()
-    hit = _YAHOO_FULLDAY_CACHE.get(clean_tk)
-    if hit and (now - hit[0]) < _YAHOO_FULLDAY_TTL:
-        return hit[1]
+    with _CACHE_LOCK:
+        hit = _YAHOO_FULLDAY_CACHE.get(clean_tk)
+        if hit and (now - hit[0]) < _YAHOO_FULLDAY_TTL:
+            _YAHOO_FULLDAY_CACHE.move_to_end(clean_tk)
+            return hit[1]
     try:
-        req = urllib.request.Request(
-            _YAHOO_FULLDAY_URL.format(ticker=clean_tk),
-            headers={"User-Agent": "Mozilla/5.0 (VisualizeStock/2.0)"},
-        )
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            payload = json.loads(resp.read().decode("utf-8"))
+        resp = get_http_client().get(_YAHOO_FULLDAY_URL.format(ticker=clean_tk), timeout=timeout)
+        resp.raise_for_status()
+        payload = resp.json()
         meta = ((payload.get("chart") or {}).get("result") or [{}])[0].get("meta") or {}
         price = _to_price(meta.get("fulldayPrice"))
         if price and price > 0:
-            if len(_YAHOO_FULLDAY_CACHE) > 256:
-                _YAHOO_FULLDAY_CACHE.clear()
-            _YAHOO_FULLDAY_CACHE[clean_tk] = (time.monotonic(), float(price))
+            with _CACHE_LOCK:
+                _YAHOO_FULLDAY_CACHE[clean_tk] = (time.monotonic(), float(price))
+                _YAHOO_FULLDAY_CACHE.move_to_end(clean_tk)
+                while len(_YAHOO_FULLDAY_CACHE) > 256:
+                    _YAHOO_FULLDAY_CACHE.popitem(last=False)
             return float(price)
     except Exception:
         pass
     return hit[1] if hit else None
 
 
-def _refresh_ext_quote_bg(ticker: str) -> None:
-    """后台刷新在途报价，失败静默（下次请求继续用旧值）."""
-    try:
-        fetch_us_extended_quote(ticker)
-    except Exception:
-        pass
-
-
 def fetch_us_intraday_and_quote(ticker: str, timeout: float = 6.0) -> dict[str, Any]:
-    """拉取 5 分钟分时点（30 秒缓存）+ 秒级在途现价（2 秒缓存），供呼吸折线使用.
+    """拉取 5 分钟分时点（30 秒 LRU 缓存）+ 读取常驻 QuoteHub 纯内存现价."""
+    from providers.quote_hub import get_hub
 
-    两层缓存刻意的非对称：分时序列是 5 分钟粒度，重拉无意义且会触发上游限流；
-    在途现价才是「看得见跳动」的关键，必须走最短路径。
-    """
     clean_tk = ticker.upper().removeprefix("US:").strip()
-    snap = _INTRADAY_CACHE.get(clean_tk)
-    if snap and (time.monotonic() - snap[0]) < _INTRADAY_TTL_SECONDS:
-        cached = snap[1]
-        intraday_points = [dict(p) for p in cached["points"]]
-        regular_price = cached["regular_price"]
-        fullday_price = cached.get("fullday_price")
-        prev_close = cached["prev_close"]
+    now = time.monotonic()
+    snap = None
+    with _CACHE_LOCK:
+        entry = _INTRADAY_CACHE.get(clean_tk)
+        if entry and (now - entry[0]) < _INTRADAY_TTL_SECONDS:
+            _INTRADAY_CACHE.move_to_end(clean_tk)
+            snap = entry[1]
+
+    if snap is not None:
+        intraday_points = [dict(p) for p in snap["points"]]
+        regular_price = snap["regular_price"]
+        fullday_price = snap.get("fullday_price")
+        prev_close = snap["prev_close"]
     else:
         url = f"https://query1.finance.yahoo.com/v8/finance/chart/{clean_tk}?interval=5m&range=1d&includePrePost=true"
-        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (VisualizeStock/2.0)"})
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            payload = json.loads(resp.read().decode("utf-8"))
+        resp = get_http_client().get(url, timeout=timeout)
+        resp.raise_for_status()
+        payload = resp.json()
         result = (payload.get("chart") or {}).get("result", [{}])[0]
         meta = result.get("meta") or {}
         timestamps = result.get("timestamp") or []
@@ -549,70 +695,46 @@ def fetch_us_intraday_and_quote(ticker: str, timeout: float = 6.0) -> dict[str, 
                 }
             )
         regular_price = meta.get("regularMarketPrice")
-        # Yahoo 把「含夜盘的当日最新价」放在 meta.fulldayPrice（网页上叫 Overnight），
-        # regularMarketPrice 永远停在 16:00 收盘，不能拿来当现价用。
         fullday_price = meta.get("fulldayPrice")
         prev_close = float(
             meta.get("chartPreviousClose")
             or meta.get("previousClose")
             or (intraday_points[0]["price"] if intraday_points else 0.0)
         )
-        if len(_INTRADAY_CACHE) > 256:
-            _INTRADAY_CACHE.clear()
-        _INTRADAY_CACHE[clean_tk] = (
-            time.monotonic(),
-            {
-                "points": [dict(p) for p in intraday_points],
-                "regular_price": regular_price,
-                "fullday_price": fullday_price,
-                "prev_close": prev_close,
-            },
-        )
+        with _CACHE_LOCK:
+            _INTRADAY_CACHE[clean_tk] = (
+                time.monotonic(),
+                {
+                    "points": [dict(p) for p in intraday_points],
+                    "regular_price": regular_price,
+                    "fullday_price": fullday_price,
+                    "prev_close": prev_close,
+                },
+            )
+            _INTRADAY_CACHE.move_to_end(clean_tk)
+            while len(_INTRADAY_CACHE) > 256:
+                _INTRADAY_CACHE.popitem(last=False)
 
     session_now = classify_us_session(time.time())
-    # 先读常驻报价枢纽（后台每秒批量刷新，纯内存），未命中才回落到逐只请求。
-    hub_quote = get_hub().peek(clean_tk)
+    hub = get_hub()
+    hub.prioritize(clean_tk)
+    hub_quote = hub.peek(clean_tk)
     if hub_quote and hub_quote.get("last_price"):
-        extended = {
-            "last_price": hub_quote["last_price"],
-            "extended_last": hub_quote.get("extended_last"),
-            "regular_last": hub_quote.get("regular_last"),
-            "extended_type": hub_quote.get("extended_type", ""),
-            "extended_time": hub_quote.get("extended_time", ""),
-            "source": "quote_hub",
-        }
+        live_price = hub_quote["last_price"]
+        source = hub_quote.get("price_source") or "quote_hub"
+        ext_type = hub_quote.get("night_type", "")
+        ext_time = hub_quote.get("night_time") or ""
     else:
-        try:
-            extended = fetch_us_extended_quote(clean_tk)
-        except Exception:
-            extended = {}
-
-    # 夜盘 / 盘前盘后：Yahoo fulldayPrice 与移动端券商口径一致，优先采用。
-    yahoo_fullday = None
-    if session_now != "regular":
-        yahoo_fullday = fetch_yahoo_fullday(clean_tk)
-
-    ext_last = extended.get("extended_last") if extended.get("extended_type") else None
-    reg_last = extended.get("regular_last")
-    if session_now == "regular":
-        live_price = reg_last or extended.get("last_price") or regular_price
-        source = "cnbc_regular" if reg_last else "yahoo_v8_live"
-    else:
-        # 扩展时段：CNBC 在途价优先；取不到时用 Yahoo 的 fulldayPrice（含夜盘），
-        # 最后才退回常规收盘价，避免「夜盘交易中却显示 16:00 收盘」。
-        live_price = yahoo_fullday or ext_last or fullday_price or reg_last or regular_price
-        if yahoo_fullday:
-            source = "yahoo_fullday"
-        else:
-            source = extended.get("source") or ("yahoo_fullday" if fullday_price else "yahoo_v8_live")
+        live_price = fullday_price if session_now != "regular" and fullday_price else regular_price
+        source = "yahoo_fullday" if (session_now != "regular" and fullday_price) else "yahoo_v8_live"
+        ext_type = ""
+        ext_time = ""
 
     last_val = round(float(live_price), 2) if live_price else 0.0
-    # 上一轮追加的临时在途点先摘掉，保证序列不无限膨胀、也不残留过期报价。
     while intraday_points and intraday_points[-1].get("live"):
         intraday_points.pop()
     if last_val > 0 and intraday_points:
         if session_now == "regular":
-            # 常规时段最后一根是进行中的 5 分钟 K，随最新价刷新属正常语义。
             intraday_points[-1]["price"] = last_val
         elif intraday_points[-1]["price"] != last_val:
             now_et = datetime.now(NY_TZ)
@@ -632,18 +754,14 @@ def fetch_us_intraday_and_quote(ticker: str, timeout: float = 6.0) -> dict[str, 
         "prev_close": round(prev_close, 2),
         "change_pct": change_pct,
         "session_now": session_now,
-        "extended_type": extended.get("extended_type", ""),
-        "extended_time": extended.get("extended_time", ""),
-        # 200 根可覆盖 04:00–20:00 全天（约 192 根 5 分钟），分时视图需要完整一天
-        "intraday_points": intraday_points[-200:],
+        "extended_type": ext_type,
+        "extended_time": ext_time,
+        "intraday_points": intraday_points[-220:],
         "source": source,
         "updated_at": datetime.now(NY_TZ).strftime("%H:%M:%S ET"),
     }
 
 
-# =====================================================================
-# Stage 02 新增：美股关键公司行动 (E / S / D) 与带时间戳新闻台账
-# =====================================================================
 SAMPLE_CORPORATE_EVENTS: dict[str, dict[str, list[dict[str, Any]]]] = {
     "US:NVDA": {
         "earnings": [
@@ -855,7 +973,6 @@ def get_live_session_status(ts: float | None = None) -> dict[str, Any]:
     dt_et = datetime.fromtimestamp(now_ts, tz=NY_TZ)
     is_trading = session_code != "clearing_pause"
     et_hms = dt_et.strftime("%H时%M分%S秒")
-    # 扩展时段成交价与常规收盘价不是同一个口径，标签必须写明在哪一段，避免把夜盘价误读成收盘价。
     session_zh = {
         "night": "夜盘交易中",
         "pre_market": "盘前交易中",
@@ -877,7 +994,6 @@ def get_corporate_events(symbol: str) -> dict[str, list[dict[str, Any]]]:
     norm_sym, _ = normalize_symbol(symbol)
     raw = SAMPLE_CORPORATE_EVENTS.get(norm_sym)
     if not raw:
-        # 对词典外任意美股（如 GTLB / TSLA），默认挂载全市场共性美联储 FOMC 与四巫日宏观前瞻路标
         macro_future = [
             dict(item)
             for item in SAMPLE_CORPORATE_EVENTS["US:AAPL"]["future_catalysts"]

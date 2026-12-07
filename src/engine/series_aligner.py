@@ -1,6 +1,7 @@
-"""多标的同图『0.00% 相对收益率归一化』与跨日历对齐引擎（美股 5日制 vs 加密 7×24 对齐）."""
+"""多标的同图『0.00% 相对收益率归一化』与跨日历 ASOF 对齐引擎（美股 5日制 vs 加密 7×24 对齐）."""
 from __future__ import annotations
 
+from bisect import bisect_right
 import math
 from typing import Any
 
@@ -24,20 +25,18 @@ def align_overlay_to_primary_dates(
     primary_dates: list[str],
     overlay_bars: list[dict[str, Any]],
 ) -> list[dict[str, Any] | None]:
-    """按主标的交易日历对齐叠加标的：非主标的或非同日历采用前值保持 (Forward-Fill)，无前值时取首个有效点."""
+    """按主标的交易日历做 ASOF 前值保持 (Forward-Fill)：严格取 time <= primary_date 的最近一根有效柱."""
     if not primary_dates or not overlay_bars:
         return [None for _ in primary_dates]
 
-    sorted_overlay = sorted(overlay_bars, key=lambda b: str(b["time"]))
-    ptr = 0
-    last_bar: dict[str, Any] | None = None
-    aligned: list[dict[str, Any] | None] = []
+    is_sorted = all(str(overlay_bars[i]["time"]) <= str(overlay_bars[i + 1]["time"]) for i in range(len(overlay_bars) - 1))
+    sorted_overlay = overlay_bars if is_sorted else sorted(overlay_bars, key=lambda b: str(b["time"]))
+    ov_times = [str(b["time"]) for b in sorted_overlay]
 
+    aligned: list[dict[str, Any] | None] = []
     for dt in primary_dates:
-        while ptr < len(sorted_overlay) and str(sorted_overlay[ptr]["time"]) <= dt:
-            last_bar = sorted_overlay[ptr]
-            ptr += 1
-        aligned.append(last_bar)
+        idx = bisect_right(ov_times, dt) - 1
+        aligned.append(sorted_overlay[idx] if idx >= 0 else None)
     return aligned
 
 
@@ -54,10 +53,14 @@ def build_normalized_overlays(
     dates = [str(b["time"]) for b in primary_bars]
     start_idx = 0
     if anchor_time:
-        for idx, dt in enumerate(dates):
-            if dt >= anchor_time:
-                start_idx = idx
-                break
+        pos = bisect_right(dates, anchor_time)
+        # If exact match exists at pos - 1, use it; else first >= anchor_time
+        if pos > 0 and dates[pos - 1] == anchor_time:
+            start_idx = pos - 1
+        elif pos < len(dates):
+            start_idx = pos
+        else:
+            start_idx = len(dates) - 1
 
     window_bars = primary_bars[start_idx:]
     window_dates = dates[start_idx:]
@@ -71,12 +74,12 @@ def build_normalized_overlays(
     ]
     p_rets = [
         (float(window_bars[i]["close"]) - float(window_bars[i - 1]["close"])) / float(window_bars[i - 1]["close"])
+        if float(window_bars[i - 1]["close"]) > 0 else None
         for i in range(1, len(window_bars))
-        if float(window_bars[i - 1]["close"]) > 0
     ]
 
     overlays_out: list[dict[str, Any]] = []
-    for idx, (sym, ov_bars) in enumerate(overlay_bars_map.items()):
+    for sym, ov_bars in overlay_bars_map.items():
         if not ov_bars or sym == primary_symbol:
             continue
         aligned = align_overlay_to_primary_dates(window_dates, ov_bars)
@@ -95,18 +98,22 @@ def build_normalized_overlays(
                 points.append({"time": window_dates[j], "close": None, "pct": None, "interpolated": True})
                 continue
             c = float(b["close"])
+            is_interp = str(b["time"]) != window_dates[j]
             pct = round((c - base_p) / base_p * 100, 2)
             points.append(
                 {
                     "time": window_dates[j],
                     "close": round(c, 4 if c < 10 else 2),
                     "pct": pct,
-                    "interpolated": str(b["time"]) != window_dates[j],
+                    "interpolated": is_interp,
                 }
             )
-            if j > 0 and prev_c and prev_c > 0 and (j - 1) < len(p_rets):
-                ov_rets.append((c - prev_c) / prev_c)
-                paired_p_rets.append(p_rets[j - 1])
+            # 仅在双边均有真实报价（非插值）且下标有效时采样日收益率算 Pearson 相关性
+            if j > 0 and not is_interp and prev_c and prev_c > 0:
+                pr = p_rets[j - 1]
+                if pr is not None:
+                    ov_rets.append((c - prev_c) / prev_c)
+                    paired_p_rets.append(pr)
             prev_c = c
 
         final_pct = next((pt["pct"] for pt in reversed(points) if pt["pct"] is not None), 0.0)
@@ -129,6 +136,9 @@ def build_normalized_overlays(
         "end_time": window_dates[-1],
         "primary_symbol": primary_symbol,
         "primary_return_pct": p_pcts[-1] if p_pcts else 0.0,
-        "primary_pct_points": [{"time": dt, "pct": pct, "close": float(window_bars[k]["close"])} for k, (dt, pct) in enumerate(zip(window_dates, p_pcts))],
+        "primary_pct_points": [
+            {"time": dt, "pct": pct, "close": float(window_bars[k]["close"])}
+            for k, (dt, pct) in enumerate(zip(window_dates, p_pcts))
+        ],
         "overlays": overlays_out,
     }

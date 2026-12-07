@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator
 import json
+import os
 from pathlib import Path
 import re
 from typing import Any
@@ -27,7 +28,9 @@ from agent.canvas_tools import (
 from agent.context_packet import build_canvas_state_packet, format_packet_for_prompt
 from agent.desk_prompts import build_desk_system_prompt
 from engine.structure_detector import build_structure_caliper
+from providers.http_pool import get_http_client
 from providers.us_equity import US_EQUITY_CATALOG, get_asset_profile, normalize_symbol
+from storage.model_budget import check_site_call
 from storage.snapshot_store import save_canvas_snapshot
 
 PLAYBOOK_REPLAY_PATH = (
@@ -54,7 +57,7 @@ REPLAY_TRIGGER_KEYWORDS = (
 
 CORE_AGENT2_GUARDRAILS = """你是 Visualize_Stock 右侧的投研结构协同智能体（Copilot Agent 2.0）。
 顶层铁律：
-1. 【先量卡尺后动笔】：必须先调用 `inspect_structure_caliper` 获取 Python 算出的精确 Swing High/Low、缺口带与 MM 坐标，严禁凭空捏造价格悬空画线。
+1. 【先量卡尺后动笔 & 窗口边界零越界】：必须先调用 `inspect_structure_caliper` 获取 Python 算出的 `[window_start, window_end]`、Swing High/Low、完整 `gaps` 列表与 MM 坐标。**严格禁止编造或跨窗引用 `[window_start, window_end]` 之外的日期或未在 `gaps` 出现的缺口**。
 2. 【分三步执笔】：按 step_index=1（背景条+箱体/缺口）、step_index=2（波谷支撑趋势线）、step_index=3（突破柱箭头+MM目标尺）调用画笔工具。
 3. 【严禁荐股喊单】：不给买卖指令，末尾固定附『### 什么会改变这个判断？』给出可证伪条件。"""
 
@@ -203,6 +206,24 @@ def run_react_tool_loop(
     return last_content or "已完成多轮工具调度与工作台同步，请查看当前画布结构。"
 
 
+class SiteQuotaError(RuntimeError):
+    """Raised when the shared site free-tier quota is exhausted or model policy is violated."""
+
+
+def _scrub_secret(text: str, secret: str) -> str:
+    if not secret:
+        return text
+    return str(text).replace(secret, "***")
+
+
+def _guarded_site_check(api_key: str, base_url: str, model: str) -> None:
+    if api_key and api_key == os.getenv("SITE_OPENROUTER_KEY", ""):
+        try:
+            check_site_call(api_key, base_url, model)
+        except Exception as exc:
+            raise SiteQuotaError(_scrub_secret(str(exc), api_key)) from exc
+
+
 def call_openai_compatible_with_tools(
     base_url: str,
     api_key: str,
@@ -212,6 +233,7 @@ def call_openai_compatible_with_tools(
     transport: httpx.BaseTransport | None = None,
 ) -> dict[str, Any]:
     """向支持 Function Calling 的 OpenAI 兼容接口发起单轮对话，原样返回 message 字典（含 tool_calls 或 content）."""
+    _guarded_site_check(api_key, base_url, model)
     endpoint = f"{base_url.rstrip('/')}/chat/completions"
     headers = {
         "Authorization": f"Bearer {api_key}",
@@ -226,12 +248,20 @@ def call_openai_compatible_with_tools(
         "tool_choice": "auto",
         "temperature": 0.2,
     }
-    with httpx.Client(transport=transport, timeout=45.0) as client:
-        resp = client.post(endpoint, headers=headers, json=payload)
+    if not tools_schema:
+        payload.pop("tools", None)
+        payload.pop("tool_choice", None)
+
+    client = get_http_client() if transport is None else httpx.Client(transport=transport, timeout=45.0)
+    try:
+        resp = client.post(endpoint, headers=headers, json=payload, timeout=45.0)
         if resp.status_code >= 400:
-            preview = resp.text[:240]
+            preview = _scrub_secret(resp.text[:240], api_key)
             raise RuntimeError(f"Function Calling HTTP {resp.status_code}: {preview}")
         body = resp.json()
+    finally:
+        if transport is not None:
+            client.close()
     choices = body.get("choices") or []
     if not choices:
         return {"role": "assistant", "content": ""}
@@ -243,6 +273,241 @@ def call_openai_compatible_with_tools(
     if msg.get("tool_calls"):
         out["tool_calls"] = msg["tool_calls"]
     return out
+
+
+def stream_openai_compatible_with_tools(
+    base_url: str,
+    api_key: str,
+    model: str,
+    messages: list[dict[str, Any]],
+    tools_schema: list[dict[str, Any]],
+    *,
+    on_token: Callable[[str], None] | None = None,
+    transport: httpx.BaseTransport | None = None,
+) -> dict[str, Any]:
+    """Stream SSE chunks from OpenAI-compatible chat/completions while assembling tool_calls deltas."""
+    final_msg: dict[str, Any] = {"role": "assistant", "content": ""}
+    for kind, payload in _iter_live_round(
+        base_url=base_url,
+        api_key=api_key,
+        model=model,
+        messages=messages,
+        tools_schema=tools_schema,
+        transport=transport,
+    ):
+        if kind == "token" and on_token is not None:
+            on_token(str(payload))
+        elif kind == "message":
+            final_msg = payload
+    return final_msg
+
+
+def _iter_live_round(
+    base_url: str,
+    api_key: str,
+    model: str,
+    messages: list[dict[str, Any]],
+    tools_schema: list[dict[str, Any]],
+    *,
+    transport: httpx.BaseTransport | None = None,
+) -> Iterator[tuple[str, Any]]:
+    """Yield live ('token', str) chunks as SSE frames arrive (or JSON fallback), ending with ('message', dict)."""
+    _guarded_site_check(api_key, base_url, model)
+
+    endpoint = f"{base_url.rstrip('/')}/chat/completions"
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+        "HTTP-Referer": "http://127.0.0.1:8000",
+        "X-Title": "Visualize_Stock",
+    }
+    payload: dict[str, Any] = {
+        "model": model,
+        "messages": messages,
+        "tools": tools_schema,
+        "tool_choice": "auto",
+        "temperature": 0.2,
+        "stream": True,
+    }
+    if not tools_schema:
+        payload.pop("tools", None)
+        payload.pop("tool_choice", None)
+
+    content_parts: list[str] = []
+    tool_acc: dict[int, dict[str, Any]] = {}
+    client = get_http_client() if transport is None else httpx.Client(transport=transport, timeout=45.0)
+    try:
+        with client.stream("POST", endpoint, headers=headers, json=payload, timeout=45.0) as resp:
+            if resp.status_code >= 400:
+                preview = _scrub_secret(resp.read().decode("utf-8", errors="replace")[:240], api_key)
+                raise RuntimeError(f"Function Calling Stream HTTP {resp.status_code}: {preview}")
+
+            ctype = resp.headers.get("content-type", "").lower()
+            is_json_body = "json" in ctype and "event-stream" not in ctype
+            if is_json_body:
+                body = json.loads(resp.read().decode("utf-8"))
+                choices = body.get("choices") or []
+                msg = (choices[0].get("message") or {}) if choices else {}
+                out: dict[str, Any] = {"role": "assistant", "content": msg.get("content") or ""}
+                if msg.get("tool_calls"):
+                    out["tool_calls"] = msg["tool_calls"]
+                elif out["content"]:
+                    yield ("token", str(out["content"]))
+                yield ("message", out)
+                return
+
+            raw_json_fallback: list[str] = []
+            for raw_line in resp.iter_lines():
+                line = raw_line.strip()
+                if not line:
+                    continue
+                if not raw_json_fallback and not tool_acc and not content_parts and line.startswith("{"):
+                    raw_json_fallback.append(line)
+                    continue
+                if raw_json_fallback:
+                    raw_json_fallback.append(line)
+                    continue
+                if not line.startswith("data:"):
+                    continue
+                data_str = line[5:].strip()
+                if data_str == "[DONE]":
+                    break
+                pkt = json.loads(data_str)
+                choices = pkt.get("choices") or []
+                if not choices:
+                    continue
+                delta = choices[0].get("delta") or {}
+                piece = delta.get("content")
+                if piece:
+                    text = str(piece)
+                    content_parts.append(text)
+                    yield ("token", text)
+                for tc in delta.get("tool_calls") or []:
+                    idx = int(tc.get("index") or 0)
+                    slot = tool_acc.setdefault(
+                        idx,
+                        {"id": tc.get("id") or f"call_{idx}", "type": "function", "function": {"name": "", "arguments": ""}},
+                    )
+                    if tc.get("id"):
+                        slot["id"] = tc["id"]
+                    fn = tc.get("function") or {}
+                    if fn.get("name"):
+                        slot["function"]["name"] += str(fn["name"])
+                    if fn.get("arguments"):
+                        slot["function"]["arguments"] += str(fn["arguments"])
+
+            if raw_json_fallback:
+                body = json.loads("".join(raw_json_fallback))
+                choices = body.get("choices") or []
+                msg = (choices[0].get("message") or {}) if choices else {}
+                out = {"role": "assistant", "content": msg.get("content") or ""}
+                if msg.get("tool_calls"):
+                    out["tool_calls"] = msg["tool_calls"]
+                elif out["content"]:
+                    yield ("token", str(out["content"]))
+                yield ("message", out)
+                return
+    finally:
+        if transport is not None:
+            client.close()
+
+    out = {"role": "assistant", "content": "".join(content_parts)}
+    if tool_acc:
+        out["tool_calls"] = [tool_acc[k] for k in sorted(tool_acc)]
+    yield ("message", out)
+
+
+def iter_live_react_tool_loop(
+    *,
+    base_url: str,
+    api_key: str,
+    model: str,
+    messages: list[dict[str, Any]],
+    tools_schema: list[dict[str, Any]],
+    tool_dispatcher: Callable[[str, dict[str, Any]], tuple[dict[str, Any], dict[str, Any] | None]],
+    trace_steps: list[dict[str, Any]],
+    emitted_actions: list[dict[str, Any]],
+    max_rounds: int = 5,
+    transport: httpx.BaseTransport | None = None,
+) -> Iterator[tuple[str, Any]]:
+    """Streaming ReAct loop: emits tool steps between rounds and live tokens during answer rounds."""
+    seen_round_signatures: set[str] = set()
+    final_parts: list[str] = []
+
+    for round_idx in range(1, max_rounds + 1):
+        round_tokens: list[str] = []
+        assistant_msg: dict[str, Any] = {"role": "assistant", "content": ""}
+        for kind, payload in _iter_live_round(
+            base_url, api_key, model, messages, tools_schema, transport=transport
+        ):
+            if kind == "token":
+                round_tokens.append(payload)
+                yield ("token", payload)
+            elif kind == "message":
+                assistant_msg = payload
+
+        tool_calls = assistant_msg.get("tool_calls") or []
+        if not tool_calls:
+            final_txt = str(assistant_msg.get("content") or "".join(round_tokens)).strip()
+            yield ("final", final_txt)
+            return
+
+        round_sig_items = []
+        for tc in tool_calls:
+            fn_blk = tc.get("function") or {}
+            fn_name = str(fn_blk.get("name") or "")
+            raw_args = fn_blk.get("arguments") or "{}"
+            try:
+                canonical = json.dumps(
+                    json.loads(raw_args) if isinstance(raw_args, str) and raw_args.strip() else (raw_args or {}),
+                    sort_keys=True,
+                    ensure_ascii=False,
+                )
+            except Exception:
+                canonical = str(raw_args).strip()
+            round_sig_items.append((fn_name, canonical))
+        round_sig = json.dumps(round_sig_items, ensure_ascii=False)
+        if round_sig in seen_round_signatures:
+            messages.append(
+                {
+                    "role": "system",
+                    "content": "检测到重复工具调用，请勿再调用任何工具，直接基于现有观测结果给出简洁客观的最终结论。",
+                }
+            )
+            tail_tokens: list[str] = []
+            for kind, payload in _iter_live_round(
+                base_url, api_key, model, messages, [], transport=transport
+            ):
+                if kind == "token":
+                    tail_tokens.append(payload)
+                    yield ("token", payload)
+            yield ("final", "".join(tail_tokens).strip() or "已停止重复工具调用并收敛当前观测结果。")
+            return
+        seen_round_signatures.add(round_sig)
+
+        messages.append(assistant_msg)
+        for tc_idx, tc in enumerate(tool_calls):
+            fn_blk = tc.get("function") or {}
+            fn_name = str(fn_blk.get("name") or "")
+            obs_json = handle_single_tool_call(
+                tool_call=tc,
+                round_idx=round_idx,
+                tool_dispatcher=tool_dispatcher,
+                trace_steps=trace_steps,
+                emitted_actions=emitted_actions,
+            )
+            messages.append(
+                {
+                    "role": "tool",
+                    "tool_call_id": str(tc.get("id") or f"call_{round_idx}_{tc_idx}"),
+                    "name": fn_name,
+                    "content": obs_json,
+                }
+            )
+            yield ("tool_step", {"round": round_idx, "tool": fn_name})
+        final_parts.extend(round_tokens)
+
+    yield ("final", "".join(final_parts).strip() or "已完成多轮工具调度与工作台同步，请查看当前画布结构。")
 
 
 def build_structured_replay_steps(
@@ -438,24 +703,146 @@ def stream_price_action_replay(
 
     if raw_key:
         try:
-            final_text = run_react_tool_loop(
+            final_text = ""
+            prim_sent = 0
+            streamed_live_tokens: list[str] = []
+            trace_sent = False
+            for kind, val in iter_live_react_tool_loop(
+                base_url=llm_cfg["base_url"],
+                api_key=raw_key,
+                model=llm_cfg["model"],
                 messages=messages,
                 tools_schema=CANVAS_TOOLS_SCHEMA,
-                llm_caller=lambda msgs, schemas: call_openai_compatible_with_tools(
-                    base_url=llm_cfg["base_url"],
-                    api_key=raw_key,
-                    model=llm_cfg["model"],
-                    messages=msgs,
-                    tools_schema=schemas,
-                    transport=transport,
-                ),
                 tool_dispatcher=_dispatcher,
                 trace_steps=trace_steps,
                 emitted_actions=emitted_actions,
                 max_rounds=5,
-            )
+                transport=transport,
+            ):
+                if kind == "tool_step":
+                    # Immediately stream newly created canvas drawings to frontend between rounds
+                    while prim_sent < len(drawings):
+                        prim = drawings[prim_sent]
+                        prim_sent += 1
+                        yield {
+                            "event": "canvas_action",
+                            "data": {"step_index": int(prim.get("step_index") or 1), "primitive": prim},
+                        }
+                elif kind == "token":
+                    if not trace_sent:
+                        if not any(d.get("type") == "trendline" for d in drawings):
+                            for item in build_deterministic_tool_calls_from_caliper(caliper):
+                                _, prim = execute_canvas_tool(item["name"], item["arguments"], caliper, bars, drawings)
+                                if prim and prim not in emitted_actions:
+                                    emitted_actions.append(prim)
+                        while prim_sent < len(drawings):
+                            prim = drawings[prim_sent]
+                            prim_sent += 1
+                            yield {
+                                "event": "canvas_action",
+                                "data": {"step_index": int(prim.get("step_index") or 1), "primitive": prim},
+                            }
+                        snapshot = save_canvas_snapshot(
+                            db_path=db_path,
+                            symbol=symbol,
+                            timeframe=timeframe,
+                            as_of_bar_time=str(caliper.get("as_of_bar_time") or (bars[-1]["time"] if bars else "")),
+                            ai_drawings=drawings,
+                            user_fork_drawings=[],
+                            sheet_id=sheet_id,
+                            thread_id=thread_id,
+                        )
+                        yield {
+                            "event": "trace",
+                            "data": {
+                                "mode": mode,
+                                "model": model_name,
+                                "skill_mounted": skill_tag,
+                                "react_rounds": max((s["round"] for s in trace_steps), default=1),
+                                "tool_calls_executed": [s["tool"] for s in trace_steps],
+                                "snapshot_id": snapshot["snapshot_id"],
+                                "as_of_bar_time": snapshot["as_of_bar_time"],
+                            },
+                        }
+                        trace_sent = True
+                    streamed_live_tokens.append(val)
+                    yield {"event": "token", "data": {"text": val}}
+                elif kind == "final":
+                    final_text = val
+
+            if not trace_sent:
+                if not any(d.get("type") == "trendline" for d in drawings):
+                    for item in build_deterministic_tool_calls_from_caliper(caliper):
+                        _, prim = execute_canvas_tool(item["name"], item["arguments"], caliper, bars, drawings)
+                        if prim and prim not in emitted_actions:
+                            emitted_actions.append(prim)
+                while prim_sent < len(drawings):
+                    prim = drawings[prim_sent]
+                    prim_sent += 1
+                    yield {
+                        "event": "canvas_action",
+                        "data": {"step_index": int(prim.get("step_index") or 1), "primitive": prim},
+                    }
+                snapshot = save_canvas_snapshot(
+                    db_path=db_path,
+                    symbol=symbol,
+                    timeframe=timeframe,
+                    as_of_bar_time=str(caliper.get("as_of_bar_time") or (bars[-1]["time"] if bars else "")),
+                    ai_drawings=drawings,
+                    user_fork_drawings=[],
+                    sheet_id=sheet_id,
+                    thread_id=thread_id,
+                )
+                replay_steps, assembled_md = build_structured_replay_steps(caliper, drawings, final_text)
+                yield {
+                    "event": "trace",
+                    "data": {
+                        "mode": mode,
+                        "model": model_name,
+                        "skill_mounted": skill_tag,
+                        "react_rounds": max((s["round"] for s in trace_steps), default=1),
+                        "tool_calls_executed": [s["tool"] for s in trace_steps],
+                        "snapshot_id": snapshot["snapshot_id"],
+                        "as_of_bar_time": snapshot["as_of_bar_time"],
+                    },
+                }
+                yield {
+                    "event": "replay_plan",
+                    "data": {
+                        "snapshot_id": snapshot["snapshot_id"],
+                        "as_of_bar_time": snapshot["as_of_bar_time"],
+                        "steps": replay_steps,
+                        "drawings": drawings,
+                    },
+                }
+                yield {"event": "token", "data": {"text": assembled_md}}
+            else:
+                replay_steps, _ = build_structured_replay_steps(caliper, drawings, final_text)
+                yield {
+                    "event": "replay_plan",
+                    "data": {
+                        "snapshot_id": snapshot["snapshot_id"],
+                        "as_of_bar_time": snapshot["as_of_bar_time"],
+                        "steps": replay_steps,
+                        "drawings": drawings,
+                    },
+                }
+            yield {
+                "event": "done",
+                "data": {
+                    "ok": True,
+                    "mode": mode,
+                    "snapshot_id": snapshot["snapshot_id"],
+                    "drawing_count": len(drawings),
+                },
+            }
+            return
         except NotImplementedError:
             raise
+        except SiteQuotaError as q_exc:
+            yield {"event": "error", "data": {"message": _scrub_secret(str(q_exc), raw_key)}}
+            yield {"event": "done", "data": {"ok": False, "mode": "quota_blocked"}}
+            return
         except Exception as exc:
             # 若个别免费视觉端点暂不支持 tools 字段，自动平滑切换本地卡尺工具链保障边说边画不中断
             mode = f"fallback_react ({type(exc).__name__})"
@@ -830,24 +1217,123 @@ def stream_desk_copilot(
     mode = "live_desk_react" if raw_key else "local_desk_preview"
     model_name = target_model if raw_key else "local-desk-2.0"
 
+    final_text = ""
     if raw_key:
+        ws_sent = 0
+        prim_sent = 0
+        trace_emitted = False
+        snapshot_id = ""
+        live_tokens: list[str] = []
+
+        def _save_snap_if_needed() -> str:
+            if drawings and bars:
+                snap = save_canvas_snapshot(
+                    db_path=db_path,
+                    symbol=norm_sym,
+                    timeframe=timeframe,
+                    as_of_bar_time=str(bars[-1]["time"]),
+                    ai_drawings=drawings,
+                    user_fork_drawings=[],
+                    sheet_id=sheet_id,
+                    thread_id=thread_id,
+                )
+                return snap["snapshot_id"]
+            return ""
+
+        def _make_trace_event(sid: str) -> dict[str, Any]:
+            return {
+                "event": "trace",
+                "data": {
+                    "mode": mode,
+                    "model": model_name,
+                    "isolated_sheet": sheet_name,
+                    "isolated_symbol": norm_sym,
+                    "history_turns": len(isolated_history),
+                    "bridged_sheets": bridged_sheets,
+                    "attachment_count": len(valid_atts),
+                    "react_rounds": max((s["round"] for s in trace_steps), default=0),
+                    "tool_calls_executed": [s["tool"] for s in trace_steps],
+                    "snapshot_id": sid,
+                    "packet_bars": len(bars),
+                    "deltas_consumed": len(action_deltas or []),
+                },
+            }
+
         try:
-            final_text = run_react_tool_loop(
+            for kind, val in iter_live_react_tool_loop(
+                base_url=base_url,
+                api_key=raw_key,
+                model=target_model,
                 messages=messages,
                 tools_schema=DESK_TOOLS_SCHEMA,
-                llm_caller=lambda msgs, schemas: call_openai_compatible_with_tools(
-                    base_url=base_url,
-                    api_key=raw_key,
-                    model=target_model,
-                    messages=msgs,
-                    tools_schema=schemas,
-                    transport=transport,
-                ),
                 tool_dispatcher=_desk_dispatcher,
                 trace_steps=trace_steps,
                 emitted_actions=emitted_actions,
                 max_rounds=5,
-            )
+                transport=transport,
+            ):
+                if kind == "tool_step":
+                    # Progressively emit actions between ReAct rounds!
+                    while ws_sent < len(workspace_actions):
+                        yield {"event": "workspace_action", "data": workspace_actions[ws_sent]}
+                        ws_sent += 1
+                    while prim_sent < len(drawings):
+                        prim = drawings[prim_sent]
+                        prim_sent += 1
+                        yield {
+                            "event": "canvas_action",
+                            "data": {"step_index": int(prim.get("step_index") or 1), "primitive": prim},
+                        }
+                elif kind == "token":
+                    if not trace_emitted:
+                        snapshot_id = _save_snap_if_needed()
+                        yield _make_trace_event(snapshot_id)
+                        trace_emitted = True
+                    live_tokens.append(val)
+                    yield {"event": "token", "data": {"text": val}}
+                elif kind == "final":
+                    final_text = val
+
+            while ws_sent < len(workspace_actions):
+                yield {"event": "workspace_action", "data": workspace_actions[ws_sent]}
+                ws_sent += 1
+            while prim_sent < len(drawings):
+                prim = drawings[prim_sent]
+                prim_sent += 1
+                yield {
+                    "event": "canvas_action",
+                    "data": {"step_index": int(prim.get("step_index") or 1), "primitive": prim},
+                }
+            if not trace_emitted:
+                snapshot_id = _save_snap_if_needed()
+                yield _make_trace_event(snapshot_id)
+                yield {"event": "token", "data": {"text": final_text or "已完成多轮工具调度与工作台同步，请查看当前画布结构。"}}
+            if drawings:
+                steps, _ = build_structured_replay_steps(caliper, drawings, final_text)
+                yield {
+                    "event": "replay_plan",
+                    "data": {
+                        "snapshot_id": snapshot_id,
+                        "as_of_bar_time": str(bars[-1]["time"]) if bars else "",
+                        "steps": steps,
+                        "drawings": drawings,
+                    },
+                }
+            yield {
+                "event": "done",
+                "data": {
+                    "ok": True,
+                    "mode": mode,
+                    "snapshot_id": snapshot_id,
+                    "drawing_count": len(drawings),
+                    "workspace_action_count": len(workspace_actions),
+                },
+            }
+            return
+        except SiteQuotaError as q_exc:
+            yield {"event": "error", "data": {"message": _scrub_secret(str(q_exc), raw_key)}}
+            yield {"event": "done", "data": {"ok": False, "mode": "quota_blocked"}}
+            return
         except Exception as exc:
             mode = f"fallback_desk ({type(exc).__name__})"
             final_text = run_react_tool_loop(

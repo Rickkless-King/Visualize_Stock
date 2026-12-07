@@ -285,11 +285,15 @@ def main():
             print("live 模式缺少本地模型配置；请配置后重试或使用 --mode local。")
             return 2
     with TemporaryDirectory() as tmp:
+        eval_db = Path(tmp) / "eval.sqlite3"
         try:
-            results = [run_case(c, cfg, Path(tmp) / "eval.sqlite3", args) for c in cases]
+            results = [run_case(c, cfg, eval_db, args) for c in cases]
         except NotImplementedError:
             print("检测到未完成的 Stage 03 盲写函数；本轮不出分。")
             return 2
+        finally:
+            from storage.db_pool import close_db_connections
+            close_db_connections(eval_db)
     report(results, args.mode)
     return int(any(r.error for r in results))
 

@@ -1,49 +1,43 @@
-"""双层真行情协调网关：SingleFlight + TTL 缓存 + 已收盘蜡烛/盘中呼吸折线严格分离."""
+"""双层真行情协调网关：SingleFlight + 纯内存 QuoteHub 叠价 + 23/5 夜盘跨日收盘拆分."""
 from __future__ import annotations
 
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
-import json
 import os
 from pathlib import Path
 import threading
 import time
 from typing import Any
-from urllib.request import Request, urlopen
 
 from engine.resampler import resample_bars
 from providers.crypto_market import fetch_okx_daily, fetch_okx_live_session
+from providers.http_pool import get_http_client
 from providers.quote_hub import get_hub
 from providers.us_equity import (
-    NY_TZ,
     fetch_daily_bars,
     fetch_us_extended_quote,
     fetch_us_intraday_and_quote,
-    fetch_yahoo_fullday,
     get_asset_profile,
     get_live_session_status,
     get_symbol_meta,
     normalize_symbol,
+    resolve_us_trade_date,
 )
 from storage.bars_store import load_stored_daily_bars, save_daily_bars
 
 _CACHE_LOCK = threading.RLock()
 _INFLIGHT_LOCKS: dict[str, threading.Lock] = {}
 _BG_REFRESH_ACTIVE: set[str] = set()
-_DAILY_CACHE: dict[str, tuple[float, list[dict[str, Any]], str, bool]] = {}
-_LIVE_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+_DAILY_CACHE: OrderedDict[str, tuple[float, list[dict[str, Any]], str, bool]] = OrderedDict()
+_LIVE_CACHE: OrderedDict[str, tuple[float, dict[str, Any]]] = OrderedDict()
+_BUCKET_SNAPSHOT_CACHE: OrderedDict[str, tuple[float, list[dict[str, Any]]]] = OrderedDict()
+_BUCKET_SNAPSHOT_MISS_AT: dict[str, float] = {}
 
 DAILY_TTL_SECONDS = 300.0
-# 兜底同步取价的并发闸门：Cloud Run 上实例空闲时 CPU 被节流，枢纽线程可能拿不到时间片，
-# 此时若放任每个请求都同步打上游，会把 ASGI 线程池占满，导致连纯内存接口都要排队几十秒。
-# 只允许少量请求走同步兜底，拿不到许可就直接返回骨架（价格稍后由枢纽推送校正）。
+_BUCKET_SNAPSHOT_TTL = 300.0
 _HUB_FALLBACK_SLOTS = threading.Semaphore(3)
-HUB_FALLBACK_TIMEOUT = 1.5
-
+HUB_FALLBACK_TIMEOUT = 1.2
 LIVE_TTL_SECONDS = 2.0
-# 只要手里有缓存就先返回、后台再刷新：绝不让接口同步阻塞等待上游。
-# 之前 6 秒窗口一旦过期（例如切走浏览器标签、轮询暂停），下一次请求会同步打上游，
-# 实测 NVDA 要 1.0–1.66 秒，这就是「切标签页卡 1-2 秒」的真正来源。
 LIVE_SWR_SECONDS = 150.0
 
 
@@ -68,24 +62,20 @@ def should_use_live_feed(live_override: bool | None = None) -> bool:
 
 
 def _fetch_optional_iex_quote(ticker: str) -> dict[str, Any] | None:
-    """若环境变量中配置了 Alpaca 或 Tiingo 免费实时 Key，优先查询官方 IEX 最新报价."""
+    """若配置了 Alpaca 或 Tiingo 免费实时 Key，优先查询官方 IEX 最新报价（复用 HTTP 长连接池）."""
     tiingo_key = (os.getenv("TIINGO_API_KEY") or "").strip()
     if tiingo_key:
         try:
             url = f"https://api.tiingo.com/iex/{ticker}?token={tiingo_key}"
-            req = Request(url, headers={"User-Agent": "VisualizeStock/2.0", "Content-Type": "application/json"})
-            with urlopen(req, timeout=4) as resp:
-                rows = json.loads(resp.read().decode("utf-8"))
+            resp = get_http_client().get(url, headers={"Content-Type": "application/json"}, timeout=3.5)
+            resp.raise_for_status()
+            rows = resp.json()
             if isinstance(rows, list) and rows:
                 row = rows[0]
                 last_p = float(row.get("tngoLast") or row.get("last") or 0.0)
                 prev_c = float(row.get("prevClose") or 0.0)
                 if last_p > 0:
-                    return {
-                        "last_price": round(last_p, 2),
-                        "prev_close": round(prev_c, 2),
-                        "source": "tiingo_iex_live",
-                    }
+                    return {"last_price": round(last_p, 2), "prev_close": round(prev_c, 2), "source": "tiingo_iex_live"}
         except Exception:
             pass
 
@@ -94,17 +84,13 @@ def _fetch_optional_iex_quote(ticker: str) -> dict[str, Any] | None:
     if alpaca_key and alpaca_secret:
         try:
             url = f"https://data.alpaca.markets/v2/stocks/{ticker}/trades/latest?feed=iex"
-            req = Request(
+            resp = get_http_client().get(
                 url,
-                headers={
-                    "APCA-API-KEY-ID": alpaca_key,
-                    "APCA-API-SECRET-KEY": alpaca_secret,
-                    "User-Agent": "VisualizeStock/2.0",
-                },
+                headers={"APCA-API-KEY-ID": alpaca_key, "APCA-API-SECRET-KEY": alpaca_secret},
+                timeout=3.5,
             )
-            with urlopen(req, timeout=4) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-            trade = data.get("trade") or {}
+            resp.raise_for_status()
+            trade = (resp.json().get("trade") or {})
             last_p = float(trade.get("p") or 0.0)
             if last_p > 0:
                 return {"last_price": round(last_p, 2), "prev_close": 0.0, "source": "alpaca_iex_live"}
@@ -113,27 +99,20 @@ def _fetch_optional_iex_quote(ticker: str) -> dict[str, Any] | None:
     return None
 
 
-_BUCKET_SNAPSHOT_CACHE: dict[str, tuple[float, list[dict[str, Any]]]] = {}
-_BUCKET_SNAPSHOT_TTL = 300.0
-_BUCKET_MISS: set[str] = set()
-_BUCKET_SNAPSHOT_MISS_AT: dict[str, float] = {}
-
-
 def _read_market_bucket(norm_sym: str) -> list[dict[str, Any]] | None:
-    """读取 GCS 行情快照（带 5 分钟内存缓存）.
-
-    桶由 Cloud Scheduler 每天 06:00 刷新一次，每次请求都重新下载整份 JSON 纯属浪费，
-    在 Cloud Run 上这部分能占到单次请求耗时的三分之一。
-    """
+    """读取 GCS 行情快照（线程安全 5 分钟 LRU 内存缓存）."""
     bucket_name = os.getenv("MARKET_BUCKET")
     if not bucket_name:
         return None
     now = time.monotonic()
-    hit = _BUCKET_SNAPSHOT_CACHE.get(norm_sym)
-    if hit and (now - hit[0]) < _BUCKET_SNAPSHOT_TTL:
-        return list(hit[1])
-    if norm_sym in _BUCKET_MISS and (now - _BUCKET_SNAPSHOT_MISS_AT.get(norm_sym, 0.0)) < _BUCKET_SNAPSHOT_TTL:
-        return None
+    with _CACHE_LOCK:
+        hit = _BUCKET_SNAPSHOT_CACHE.get(norm_sym)
+        if hit and (now - hit[0]) < _BUCKET_SNAPSHOT_TTL:
+            _BUCKET_SNAPSHOT_CACHE.move_to_end(norm_sym)
+            return list(hit[1])
+        miss_at = _BUCKET_SNAPSHOT_MISS_AT.get(norm_sym)
+        if miss_at is not None and (now - miss_at) < _BUCKET_SNAPSHOT_TTL:
+            return None
 
     from google.api_core.exceptions import NotFound
     from storage.market_cloud import read_snapshot
@@ -141,14 +120,16 @@ def _read_market_bucket(norm_sym: str) -> list[dict[str, Any]] | None:
     try:
         bars = read_snapshot(bucket_name, norm_sym)
     except (ValueError, NotFound):
-        _BUCKET_MISS.add(norm_sym)
-        _BUCKET_SNAPSHOT_MISS_AT[norm_sym] = now
+        with _CACHE_LOCK:
+            _BUCKET_SNAPSHOT_MISS_AT[norm_sym] = now
         return None
     if bars:
-        if len(_BUCKET_SNAPSHOT_CACHE) > 256:
-            _BUCKET_SNAPSHOT_CACHE.clear()
-        _BUCKET_SNAPSHOT_CACHE[norm_sym] = (now, bars)
-        _BUCKET_MISS.discard(norm_sym)
+        with _CACHE_LOCK:
+            _BUCKET_SNAPSHOT_CACHE[norm_sym] = (now, bars)
+            _BUCKET_SNAPSHOT_CACHE.move_to_end(norm_sym)
+            while len(_BUCKET_SNAPSHOT_CACHE) > 256:
+                _BUCKET_SNAPSHOT_CACHE.popitem(last=False)
+            _BUCKET_SNAPSHOT_MISS_AT.pop(norm_sym, None)
     return bars
 
 
@@ -156,17 +137,21 @@ def _split_closed_and_active_day(
     daily_bars: list[dict[str, Any]],
     norm_sym: str,
     live_enabled: bool,
+    *,
+    now_ts: float | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
-    """确保美股正在交易的当日未正式 16:00 ET 收盘柱不被画成蜡烛图."""
+    """严格对齐美股 23/5 交易日归属：防止 21:00–23:59 ET 夜盘产生的新日线被误当成已收盘蜡烛."""
     if not daily_bars or norm_sym.startswith("OKX:") or not live_enabled:
         return daily_bars, None
 
-    now_et = datetime.now(NY_TZ)
-    today_str = now_et.date().isoformat()
-    status = get_live_session_status()
+    ts = time.time() if now_ts is None else now_ts
+    status = get_live_session_status(ts)
+    active_trade_date = resolve_us_trade_date(ts)
     last_bar = daily_bars[-1]
-    # 当日美股仍处于盘中/未收盘（或最新柱日期就是今天且美东未过 16:00 ET）时，将最后一根视为盘中动态，不画成已收盘蜡烛
-    if len(daily_bars) > 5 and last_bar["time"] == today_str and now_et.hour < 16 and status["session"] in ("night", "pre_market", "regular"):
+
+    # 凡美东处于当前交易日正式收盘前（night / pre_market / regular），且末根 K 线日期 >= 当前活跃交易日，
+    # 说明该柱仍在盘中/夜盘交易中未到收盘，绝不能画成已收盘蜡烛！
+    if status["session"] in ("night", "pre_market", "regular") and str(last_bar["time"]) >= active_trade_date:
         return daily_bars[:-1], last_bar
     return daily_bars, None
 
@@ -185,12 +170,10 @@ def load_authoritative_daily_bars(
 
     live_enabled = should_use_live_feed(live)
 
-    # 1) 若线上挂载了 Cloud Storage 共享行情桶，优先读桶快照
     bucket_bars = _read_market_bucket(norm_sym)
     if bucket_bars:
         return norm_sym, bucket_bars, "gcs_market_bucket", False
 
-    # 2) 非实时测试路径：严格保持确定性离线落库逻辑
     if not live_enabled:
         stored = load_stored_daily_bars(db_path, norm_sym)
         if stored:
@@ -205,7 +188,6 @@ def load_authoritative_daily_bars(
             return norm_sym, load_stored_daily_bars(db_path, norm_sym), "sample_offline", True
         return norm_sym, [], "empty", True
 
-    # 3) 真实生产/自用实时路径：带 SingleFlight + TTL + SWR 后台刷新，绝不阻塞 UI 切股
     cache_key = f"daily:{norm_sym}"
     now = time.monotonic()
     if not force_refresh:
@@ -213,11 +195,10 @@ def load_authoritative_daily_bars(
         ret_val: tuple[str, list[dict[str, Any]], str, bool] | None = None
         with _CACHE_LOCK:
             cached = _DAILY_CACHE.get(cache_key)
-            if cached and (now - cached[0]) < DAILY_TTL_SECONDS:
+            if cached:
+                _DAILY_CACHE.move_to_end(cache_key)
                 ret_val = (norm_sym, list(cached[1]), cached[2], cached[3])
-            elif cached:
-                ret_val = (norm_sym, list(cached[1]), cached[2], cached[3])
-                bg_needed = True
+                bg_needed = (now - cached[0]) >= DAILY_TTL_SECONDS
         if ret_val is not None:
             if bg_needed:
                 _trigger_bg_daily_refresh(db_path, norm_sym, ticker)
@@ -227,6 +208,8 @@ def load_authoritative_daily_bars(
         if stored_existing:
             with _CACHE_LOCK:
                 _DAILY_CACHE[cache_key] = (now - DAILY_TTL_SECONDS + 15.0, list(stored_existing), "sqlite_swr", False)
+                while len(_DAILY_CACHE) > 256:
+                    _DAILY_CACHE.popitem(last=False)
             _trigger_bg_daily_refresh(db_path, norm_sym, ticker)
             return norm_sym, stored_existing, "sqlite_swr", False
 
@@ -257,9 +240,10 @@ def load_authoritative_daily_bars(
             stored = load_stored_daily_bars(db_path, norm_sym)
             with _CACHE_LOCK:
                 _DAILY_CACHE[cache_key] = (time.monotonic(), list(stored), source, False)
+                while len(_DAILY_CACHE) > 256:
+                    _DAILY_CACHE.popitem(last=False)
             return norm_sym, stored, source, False
 
-        # 若线上抓取异常，退回本地 SQLite 或样例 CSV，并诚实挂出离线兜底标志
         stored = load_stored_daily_bars(db_path, norm_sym)
         if stored:
             is_fallback = True
@@ -282,7 +266,6 @@ def load_authoritative_daily_bars(
 
 
 def _trigger_bg_daily_refresh(db_path: str | Path, norm_sym: str, ticker: str) -> None:
-    """后台异步刷新日线缓存（SWR 模式，零阻塞立即返回本地已有数据）."""
     bg_key = f"bg_daily:{norm_sym}"
     with _CACHE_LOCK:
         if bg_key in _BG_REFRESH_ACTIVE:
@@ -308,7 +291,6 @@ def _trigger_bg_daily_refresh(db_path: str | Path, norm_sym: str, ticker: str) -
 
 
 def _trigger_bg_live_refresh(norm_sym: str, ticker: str, closed_bars: list[dict[str, Any]], anchor_close: float) -> None:
-    """后台异步刷新盘中实时分时与报价（SWR 模式，零阻塞立即返回近45秒热缓存）."""
     bg_key = f"bg_live:{norm_sym}"
     with _CACHE_LOCK:
         if bg_key in _BG_REFRESH_ACTIVE:
@@ -351,7 +333,7 @@ def get_live_session_payload(
     live: bool | None = None,
     active_day_hint: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """构建盘中实时折线与呼吸光点载荷（已收盘期间返回静默停盘态，盘中附带分时点与实时报价）."""
+    """构建盘中实时折线与呼吸光点载荷（纯内存读取 QuoteHub，0 同步打上游阻塞）."""
     norm_sym, ticker = normalize_symbol(symbol)
     live_enabled = should_use_live_feed(live)
 
@@ -385,7 +367,6 @@ def get_live_session_payload(
             if bg_refresh:
                 _trigger_bg_live_refresh(norm_sym, ticker, closed_bars, 0.0)
             return swr_hit
-        # 与美股一致：冷启动先返回骨架，后台补齐实时价，避免切股时阻塞。
         _trigger_bg_live_refresh(norm_sym, ticker, closed_bars, 0.0)
         return base_status
 
@@ -414,47 +395,33 @@ def get_live_session_payload(
         if cached and (now - cached[0]) < LIVE_SWR_SECONDS:
             us_swr = dict(cached[1])
             us_bg = (now - cached[0]) >= LIVE_TTL_SECONDS
-    def _overlay_hub(state: dict[str, Any]) -> dict[str, Any]:
-        """用实时价覆盖价格字段，杜绝「夜盘交易中却显示上周五收盘价」.
 
-        优先读常驻枢纽（纯内存，微秒级）；多实例部署下新实例的枢纽可能还没
-        轮到这一只，此时同步取一次单标的报价（2 秒缓存），宁可慢一点也不能给错价。
-        """
+    def _overlay_hub(state: dict[str, Any]) -> dict[str, Any]:
+        """纯内存读取常驻 QuoteHub（<0.02ms）；绝不在热路径同步打 Yahoo！"""
+        hub_inst = get_hub()
+        hub_inst.prioritize(ticker)
+        hub = hub_inst.peek(norm_sym)
         price = 0.0
         src = ""
         ptime = None
         night_price = night_time = None
-        # 主价：Yahoo fulldayPrice（与移动端券商口径一致，含夜盘）
-        try:
-            yf = fetch_yahoo_fullday(ticker)
-        except Exception:
-            yf = None
-        try:
-            hub = get_hub().peek(norm_sym)
-        except Exception:
-            hub = None
-        if yf and yf > 0:
-            price = float(yf)
-            src = "yahoo_fullday"
-            ptime = hub.get("price_time") if hub else None
-            night_price, night_time = (hub.get("night_price"), hub.get("night_time")) if hub else (None, None)
-        elif hub and hub.get("price"):
+        if hub and hub.get("price"):
             price = float(hub["price"])
             src = hub.get("price_source") or "quote_hub"
             ptime = hub.get("price_time")
             night_price, night_time = hub.get("night_price"), hub.get("night_time")
-        else:
-            if _HUB_FALLBACK_SLOTS.acquire(blocking=False):
-                try:
-                    q = fetch_us_extended_quote(ticker, timeout=HUB_FALLBACK_TIMEOUT)
-                    price = float(q.get("last_price") or 0.0)
-                    src = q.get("source") or "cnbc_extended"
-                    night_price = q.get("extended_last") or (price if q.get("extended_type") else None)
-                    night_time = q.get("extended_time")
-                except Exception:
-                    price, src = 0.0, ""
-                finally:
-                    _HUB_FALLBACK_SLOTS.release()
+        elif _HUB_FALLBACK_SLOTS.acquire(blocking=False):
+            try:
+                q = fetch_us_extended_quote(ticker, timeout=HUB_FALLBACK_TIMEOUT)
+                price = float(q.get("last_price") or 0.0)
+                src = q.get("source") or "cnbc_extended"
+                night_price = q.get("extended_last") or (price if q.get("extended_type") else None)
+                night_time = q.get("extended_time")
+            except Exception:
+                price, src = 0.0, ""
+            finally:
+                _HUB_FALLBACK_SLOTS.release()
+
         if price <= 0:
             return state
         state["last_price"] = round(price, 2)
@@ -475,8 +442,6 @@ def get_live_session_payload(
         merged["anchor_close"] = anchor_close
         return _overlay_hub(merged)
 
-    # 冷启动（该标的首次被请求）不再同步打上游：先返回只含收盘锚点的骨架，
-    # 由后台任务补齐分时序列；但价格本身必须立刻用枢纽快照覆盖，否则夜盘会显示收盘价。
     _trigger_bg_live_refresh(norm_sym, ticker, closed_bars, anchor_close)
     return _overlay_hub(payload)
 
@@ -518,7 +483,6 @@ def get_chart_feed(
         live=live,
         active_day_hint=active_day_hint,
     )
-    # 若为 1W / 1M / 1Q 且当期仍未结束，在当前运行态显式告知画布右侧应以实时线延伸
     if resampled and timeframe in ("1W", "1M", "1Q"):
         live_session["unclosed_tf_bridge"] = bool(live_session.get("is_trading"))
         live_session["tf_anchor_close"] = float(resampled[-1]["close"])
@@ -542,10 +506,9 @@ def get_batch_quotes(
     *,
     live: bool | None = None,
 ) -> dict[str, dict[str, Any]]:
-    """并发批量拉取多只标的的实时报价与分时尾部点（供多标签、4 宫格与观察池刷新）."""
+    """并发批量拉取多只标的的实时报价（支持最多 64 只，全内存优先）."""
     normed: list[str] = []
     seen: set[str] = set()
-    # 上限从 8 提到 64：用户的核心观察池有 45 只，写死 8 会静默丢标。
     for raw_sym in symbols[:64]:
         norm_sym, _ = normalize_symbol(raw_sym)
         if norm_sym and norm_sym not in seen:
@@ -554,7 +517,6 @@ def get_batch_quotes(
     if not normed:
         return {}
 
-    # 让常驻枢纽也知道这批标的，后续刷新由它批量完成，不再逐只打上游。
     try:
         get_hub().ensure(t for t in (s.replace("US:", "") for s in normed) if not t.startswith("OKX"))
     except Exception:

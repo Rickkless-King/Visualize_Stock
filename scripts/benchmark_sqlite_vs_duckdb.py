@@ -87,7 +87,7 @@ def main():
     for symbol in ("nvda", "aapl"):
         with (ROOT / f"data/sample/{symbol}_daily.csv").open() as f:
             seeds[symbol] = list(csv.DictReader(f))
-    parquet = all(find_spec(name) for name in ("duckdb", "pyarrow"))
+    parquet = find_spec("duckdb") is not None
     print("| 行数 | 标的数 | 查询 | SQLite ms | 多文件 ms | 单文件 ms |\n|---:|---:|---|---:|---:|---:|")
     results = {}
     for n in scales:

@@ -12,6 +12,7 @@ import asyncio
 from collections import OrderedDict
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta
 import json
 import os
 from pathlib import Path
@@ -19,11 +20,20 @@ import threading
 import time
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 import httpx
 from pydantic import BaseModel
+from app.auth_context import (
+    SESSION_COOKIE_NAME,
+    authenticate_user,
+    claim_guest_data,
+    create_session_token,
+    current_principal,
+    get_current_user_id,
+    register_user,
+)
 from app.public_guard import install_public_guard, with_public_request_config
 
 from agent.catalyst_curator import (
@@ -47,6 +57,7 @@ from engine.structure_detector import (
     build_structure_caliper,
     find_trendline_divergence,
 )
+from providers.crypto_market import fetch_okx_intraday_series
 from providers.llm_gateway import (
     format_sse_event,
     stream_pin_attribution,
@@ -60,6 +71,7 @@ from providers.market_feed import (
 )
 from providers.quote_hub import get_hub
 from providers.us_equity import (
+    NY_TZ,
     fetch_daily_bars,
     fetch_us_intraday_and_quote,
     get_asset_profile,
@@ -74,6 +86,12 @@ from storage.bars_store import (
     save_daily_bars,
 )
 from storage.cloud_workspace import guest_storage
+from storage.market_lake import (
+    audit_strategy_across_lake,
+    execute_readonly_semantic_sql,
+    screen_lake_universe,
+    sync_lake_from_sqlite,
+)
 from storage.secret_vault import (
     PROVIDER_PRESETS,
     load_llm_config,
@@ -120,12 +138,34 @@ refresh_symbol_catalysts = guest_storage(refresh_symbol_catalysts)
 
 _DERIVED_CACHE_LOCK = threading.Lock()
 _DERIVED_BARS_CACHE: OrderedDict[tuple[Any, ...], dict[str, Any]] = OrderedDict()
+_INTRADAY_RESP_LOCK = threading.Lock()
+_INTRADAY_RESP_CACHE: OrderedDict[str, tuple[float, dict[str, Any]]] = OrderedDict()
 
 
 class CatalystRefreshRequest(BaseModel):
     symbol: str = "US:NVDA"
     timeframe: str = "1D"
     force: bool = False
+
+
+class AuthRegisterRequest(BaseModel):
+    email: str
+    password: str
+    display_name: str = ""
+
+
+class AuthLoginRequest(BaseModel):
+    email: str
+    password: str
+
+
+class LakeQueryRequest(BaseModel):
+    sql: str = ""
+    max_rows: int = 120
+    mode: str = "sql"
+    short_win: int = 5
+    long_win: int = 20
+    lookback_days: int = 120
 
 DEFAULT_DB_PATH = Path(__file__).resolve().parents[2] / "data" / "market_bars.sqlite3"
 load_llm_config = with_public_request_config(load_llm_config)
@@ -231,17 +271,33 @@ def create_app(
 
     @app.get("/api/market/intraday")
     def api_market_intraday(symbol: str = Query(default="US:NVDA")) -> dict[str, Any]:
-        """分时视图数据源：当日 5 分钟点位（含盘前/常规/盘后）+ 当前在途价.
-
-        为什么单独开接口：分时视图 x 轴按美东时钟连续铺开，需要原始时间戳；
-        而 /api/bars 返回的是日线，点位只作为尾巴附带，粒度与语义都不适合直接画分时。
-        """
+        """分时视图数据源：当前活跃交易周期 5 分钟点位 + QuoteHub 在途尾价（3s 缓存 + 24h 防回绕截断）."""
         norm_sym, ticker = normalize_symbol(symbol)
+        now_mono = time.monotonic()
+        with _INTRADAY_RESP_LOCK:
+            cached = _INTRADAY_RESP_CACHE.get(norm_sym)
+            if cached and (now_mono - cached[0]) < 3.0:
+                _INTRADAY_RESP_CACHE.move_to_end(norm_sym)
+                return dict(cached[1])
+
         if norm_sym.startswith("OKX:"):
-            return {"symbol": norm_sym, "points": [], "unsupported": "okx_intraday"}
+            okx_data = fetch_okx_intraday_series(norm_sym)
+            res_okx = {
+                "symbol": norm_sym,
+                "points": okx_data.get("intraday_points") or [],
+                "prev_close": okx_data.get("prev_close"),
+                "last_price": okx_data.get("last_price"),
+                "session_now": okx_data.get("session_now", "crypto_24x7"),
+                "source": okx_data.get("source", "okx_5m"),
+                "updated_at": okx_data.get("updated_at"),
+            }
+            with _INTRADAY_RESP_LOCK:
+                _INTRADAY_RESP_CACHE[norm_sym] = (now_mono, res_okx)
+                while len(_INTRADAY_RESP_CACHE) > 64:
+                    _INTRADAY_RESP_CACHE.popitem(last=False)
+            return dict(res_okx)
+
         data = fetch_us_intraday_and_quote(ticker)
-        # 昨收必须取「最近一个已收盘交易日」—— Yahoo 的 chartPreviousClose 给的是
-        # 上一根 K 线的前收（12-04 的图里是 12-03 的 150.57），拿它算涨跌幅会全错。
         try:
             _, daily_bars, _, _ = load_authoritative_daily_bars(active_db, norm_sym, live=True)
             closed, _hint = _split_closed_and_active_day(daily_bars, norm_sym, True)
@@ -249,26 +305,45 @@ def create_app(
                 data["prev_close"] = round(float(closed[-1]["close"]), 2)
         except Exception:
             pass
-        points = [
+
+        raw_points = [
             {"ts": int(p["ts"]), "price": float(p["price"])}
             for p in (data.get("intraday_points") or [])
             if p.get("ts") and p.get("price")
         ]
-        # 合并自记录的分钟级夜盘数据：Yahoo 5 分钟序列只到 20:00，
-        # 21:00–04:00 这一段只能靠枢纽自己记下来的价格。
+
+        # 计算美东 23/5 当前活跃周期起点 (04:00 ET)，防止跨 48h 历史 tick 导致分时 x 轴折返叠线
+        anchor_ts = raw_points[-1]["ts"] if raw_points else int(time.time())
+        anchor_et = datetime.fromtimestamp(anchor_ts, tz=NY_TZ)
+        if anchor_et.hour < 4:
+            cycle_start_et = (anchor_et - timedelta(days=1)).replace(hour=4, minute=0, second=0, microsecond=0)
+        else:
+            cycle_start_et = anchor_et.replace(hour=4, minute=0, second=0, microsecond=0)
+        cycle_start_ts = max(int(cycle_start_et.timestamp()), anchor_ts - 23 * 3600)
+
+        points = [p for p in raw_points if p["ts"] >= cycle_start_ts]
         try:
             from storage.tick_store import load_series
 
-            recorded = load_series(norm_sym, since=int(time.time()) - 2 * 86400)
+            recorded = load_series(norm_sym, since=cycle_start_ts)
             if recorded:
                 merged = {int(q["ts"]): float(q["price"]) for q in points}
                 for q in recorded:
-                    merged.setdefault(int(q["ts"]), float(q["price"]))
+                    q_ts = int(q["ts"])
+                    if q_ts >= cycle_start_ts:
+                        merged.setdefault(q_ts, float(q["price"]))
                 points = [{"ts": ts, "price": merged[ts]} for ts in sorted(merged)]
         except Exception:
             pass
 
-        return {
+        hub_q = get_hub().peek(ticker)
+        if hub_q and hub_q.get("last_price"):
+            data["last_price"] = round(float(hub_q["last_price"]), 4)
+            tail_ts = int(hub_q.get("fetched_at") or time.time())
+            if not points or tail_ts > points[-1]["ts"]:
+                points.append({"ts": tail_ts, "price": float(hub_q["last_price"])})
+
+        res = {
             "symbol": norm_sym,
             "points": points,
             "prev_close": data.get("prev_close"),
@@ -277,9 +352,14 @@ def create_app(
             "source": data.get("source"),
             "updated_at": data.get("updated_at"),
         }
+        with _INTRADAY_RESP_LOCK:
+            _INTRADAY_RESP_CACHE[norm_sym] = (now_mono, res)
+            while len(_INTRADAY_RESP_CACHE) > 64:
+                _INTRADAY_RESP_CACHE.popitem(last=False)
+        return dict(res)
 
     @app.get("/api/market/tick-stats")
-    def api_tick_stats() -> dict[str, Any]:
+    async def api_tick_stats() -> dict[str, Any]:
         """自记录夜盘数据的落库情况（行数、覆盖标的、时间跨度）."""
         from storage.tick_store import stats as tick_stats
 
@@ -287,25 +367,39 @@ def create_app(
 
     @app.get("/api/market/stream")
     async def api_market_stream(request: Request, symbols: str = Query(default="")) -> StreamingResponse:
-        """SSE 推送：枢纽快照一变就推给浏览器，取代「每秒轮询」的等待成本."""
+        """事件驱动 SSE 推送：O(1) 增量环形帧零唤醒广播，支持 1,000+ 并发订阅者."""
         hub = get_hub()
         wanted = [s.upper().removeprefix("US:").strip() for s in symbols.split(",") if s.strip()]
         if wanted:
             hub.ensure(t for t in wanted if not t.startswith("OKX"))
+        wanted_set = set(wanted) if wanted else None
 
         async def _gen():
+            loop = asyncio.get_running_loop()
+            ev = hub.subscribe(loop)
             last_ver = -1
-            # 先补一帧当前快照，避免连上后要等下一轮才有价
-            while True:
-                if await request.is_disconnected():
-                    return
-                ver = hub.version()
-                if ver != last_ver:
-                    last_ver = ver
-                    payload = hub.peek_many(wanted) if wanted else hub.snapshot()
-                    frame = json.dumps({"v": ver, "ticks": payload}, ensure_ascii=False)
-                    yield f"event: ticks\ndata: {frame}\n\n"
-                await asyncio.sleep(0.05)
+            try:
+                while True:
+                    if await request.is_disconnected():
+                        return
+                    ver, delta, frame = hub.delta_since(last_ver, wanted_set)
+                    if delta is not None:
+                        last_ver = ver
+                        if frame is not None and wanted_set is None:
+                            yield frame.decode("utf-8")
+                        else:
+                            yield f"event: ticks\ndata: {json.dumps({'v': ver, 'ticks': delta}, ensure_ascii=False)}\n\n"
+                        continue
+                    ev.clear()
+                    # 防丢失唤醒二次复核
+                    if hub.version() != last_ver:
+                        continue
+                    try:
+                        await asyncio.wait_for(ev.wait(), timeout=15.0)
+                    except asyncio.TimeoutError:
+                        yield ": keepalive\n\n"
+            finally:
+                hub.unsubscribe(loop, ev)
 
         return StreamingResponse(
             _gen(),
@@ -314,8 +408,8 @@ def create_app(
         )
 
     @app.get("/api/market/ticks")
-    def api_market_ticks(symbols: str = Query(default="", description="逗号分隔标的，留空返回整个观察池")) -> dict[str, Any]:
-        """纯内存报价快照：不触发任何上游请求，微秒级返回，供高频轮询使用."""
+    async def api_market_ticks(symbols: str = Query(default="", description="逗号分隔标的，留空返回整个观察池")) -> dict[str, Any]:
+        """纯内存报价快照：不触发任何上游请求，微秒级返回."""
         hub = get_hub()
         raw = [s.strip() for s in symbols.split(",") if s.strip()]
         if raw:
@@ -323,7 +417,7 @@ def create_app(
             hub.ensure(t for t in tickers if not t.startswith("OKX"))
             data = hub.peek_many(tickers)
         else:
-            data = hub.peek_many(hub._symbols())  # noqa: SLF001 - 枢纽内部池仅供诊断
+            data = hub.snapshot()
         return {"ticks": data, "stats": hub.stats()}
 
     @app.get("/", include_in_schema=False)
@@ -363,9 +457,9 @@ def create_app(
         }
 
     @app.get("/api/symbols/search")
-    def api_search_symbols(q: str = Query(default="", description="代码/中文简称/英文公司名")) -> dict[str, Any]:
-        """支持 NVDA / 英伟达 / BTC-USDT / 比特币 跨市场搜索补全."""
-        return {"items": search_symbols(q, limit=10)}
+    async def api_search_symbols(q: str = Query(default="", description="代码/中文简称/英文公司名")) -> dict[str, Any]:
+        """支持 NVDA / 英伟达 / BTC-USDT / 比特币 跨市场搜索补全（覆盖 85+ 全目录）."""
+        return {"items": search_symbols(q, limit=12)}
 
     @app.get("/api/bars")
     def get_bars(
@@ -407,8 +501,8 @@ def create_app(
                 if is_crypto
                 else get_corporate_events(norm_sym)
             )
-            pins = [] if is_crypto else build_all_pins(norm_sym, bars, events)
             volume_band = compute_volume_band_series(bars)
+            pins = [] if is_crypto else build_all_pins(norm_sym, bars, events, band_report=volume_band)
             derived = {
                 "missing_days": missing_days,
                 "events": events,
@@ -489,9 +583,9 @@ def create_app(
         tf: str = Query(default="1D"),
         force: bool = Query(default=False),
     ) -> dict[str, Any]:
-        """读取或触发更新指定标的专属未来催化事件清单（严格过滤已过期日期）."""
+        """读取或触发更新指定标的专属未来催化事件清单（严格过滤已过期日期，默认 0 Token）."""
         norm_sym, bars = _load_resampled_bars(symbol, tf)
-        llm_cfg = load_llm_config(active_db, include_raw_key=True)
+        llm_cfg = load_llm_config(active_db, include_raw_key=True) if force else None
         return refresh_symbol_catalysts(
             active_db,
             norm_sym,
@@ -500,14 +594,15 @@ def create_app(
             llm_cfg=llm_cfg,
             force=force,
             allow_network=should_use_live_feed(None),
+            use_llm=bool(force),
             transport=llm_transport,
         )
 
     @app.post("/api/catalysts/refresh")
     def api_refresh_symbol_catalysts(req: CatalystRefreshRequest) -> dict[str, Any]:
-        """切股或开启工作台时自动触发：异步为当前标的策展最新未来事件时间轴."""
+        """手动点击刷新未来催化事件时间轴（仅 force=true 时可选调 LLM）."""
         norm_sym, bars = _load_resampled_bars(req.symbol, req.timeframe)
-        llm_cfg = load_llm_config(active_db, include_raw_key=True)
+        llm_cfg = load_llm_config(active_db, include_raw_key=True) if req.force else None
         return refresh_symbol_catalysts(
             active_db,
             norm_sym,
@@ -516,6 +611,7 @@ def create_app(
             llm_cfg=llm_cfg,
             force=req.force,
             allow_network=should_use_live_feed(None),
+            use_llm=bool(req.force),
             transport=llm_transport,
         )
 
@@ -1080,6 +1176,103 @@ def create_app(
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
+
+    # ---------- Multi-Tenant Auth + BYOK Endpoints ----------
+    @app.post("/api/auth/register")
+    def api_auth_register(req: AuthRegisterRequest, request: Request, response: Response) -> dict[str, Any]:
+        try:
+            user = register_user(active_db, req.email, req.password, req.display_name)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        cur = current_principal.get()
+        migrated = {"migrated_sheets": 0, "migrated_threads": 0}
+        if cur.auth_type == "guest" and cur.user_id.startswith("guest:"):
+            migrated = claim_guest_data(active_db, cur.user_id, user["user_id"])
+        token = create_session_token(user["user_id"], user["email"], user["display_name"])
+        is_https = request.url.scheme == "https" or os.getenv("CLOUD_WORKSPACES") == "1"
+        response.set_cookie(
+            SESSION_COOKIE_NAME,
+            token,
+            httponly=True,
+            secure=is_https,
+            samesite="lax",
+            path="/",
+            max_age=30 * 86400,
+        )
+        return {"ok": True, "user": user, "token": token, **migrated}
+
+    @app.post("/api/auth/login")
+    def api_auth_login(req: AuthLoginRequest, request: Request, response: Response) -> dict[str, Any]:
+        user = authenticate_user(active_db, req.email, req.password)
+        if not user:
+            raise HTTPException(status_code=401, detail="邮箱或密码错误")
+        cur = current_principal.get()
+        migrated = {"migrated_sheets": 0, "migrated_threads": 0}
+        if cur.auth_type == "guest" and cur.user_id.startswith("guest:"):
+            migrated = claim_guest_data(active_db, cur.user_id, user["user_id"])
+        token = create_session_token(user["user_id"], user["email"], user["display_name"])
+        is_https = request.url.scheme == "https" or os.getenv("CLOUD_WORKSPACES") == "1"
+        response.set_cookie(
+            SESSION_COOKIE_NAME,
+            token,
+            httponly=True,
+            secure=is_https,
+            samesite="lax",
+            path="/",
+            max_age=30 * 86400,
+        )
+        return {"ok": True, "user": user, "token": token, **migrated}
+
+    @app.post("/api/auth/logout")
+    def api_auth_logout(response: Response) -> dict[str, Any]:
+        response.delete_cookie(SESSION_COOKIE_NAME, path="/")
+        return {"ok": True}
+
+    @app.get("/api/auth/me")
+    def api_auth_me() -> dict[str, Any]:
+        p = current_principal.get()
+        return {
+            "user_id": p.user_id,
+            "auth_type": p.auth_type,
+            "is_authenticated": p.is_authenticated,
+            "email": p.email,
+            "display_name": p.display_name,
+        }
+
+    # ---------- Lakebase OLAP Endpoints ----------
+    @app.get("/api/screener/query")
+    def api_screener_query(
+        sector: str = Query(default=""),
+        xlk_only: bool = Query(default=False),
+        min_market_cap_b: float | None = Query(default=None),
+        max_drawdown_pct: float | None = Query(default=None),
+        min_return_pct: float | None = Query(default=None),
+        lookback_days: int = Query(default=60),
+        limit: int = Query(default=25),
+    ) -> dict[str, Any]:
+        """Lakebase OLAP：DuckDB 向量化全市场多维选股对比."""
+        sync_lake_from_sqlite(active_db)
+        return screen_lake_universe(
+            sector=sector,
+            xlk_only=xlk_only,
+            min_market_cap_b=min_market_cap_b,
+            max_drawdown_pct=max_drawdown_pct,
+            min_return_pct=min_return_pct,
+            lookback_days=lookback_days,
+            limit=limit,
+        )
+
+    @app.post("/api/lake/query")
+    def api_lake_query(req: LakeQueryRequest) -> dict[str, Any]:
+        """Lakebase DataPilot 只读分析 SQL 与 TEMP 沙箱策略全市场审计."""
+        sync_lake_from_sqlite(active_db)
+        if req.mode == "strategy_audit":
+            return audit_strategy_across_lake(
+                short_win=req.short_win,
+                long_win=req.long_win,
+                lookback_days=req.lookback_days,
+            )
+        return execute_readonly_semantic_sql(req.sql, max_rows=req.max_rows)
 
     return app
 

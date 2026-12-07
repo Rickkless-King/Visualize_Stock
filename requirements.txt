@@ -11,8 +11,8 @@ tzdata>=2024.2
 google-cloud-storage>=2.18,<4
 google-cloud-firestore>=2.19,<3
 
-# Data, Storage & Quantitative Indicators (optional local analytics)
+# Data, Storage & Quantitative Indicators (DuckDB embedded lakehouse; pandas/pyarrow optional)
+duckdb>=1.1.0
 # pandas>=2.2.0
 # numpy>=2.0.0
-# duckdb>=1.1.0
 # pyarrow>=17.0.0

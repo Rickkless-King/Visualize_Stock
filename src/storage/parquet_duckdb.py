@@ -1,4 +1,4 @@
-"""Optional columnar storage for complete daily-bar snapshots; no selection rules."""
+"""Optional columnar storage for complete daily-bar snapshots using native DuckDB (zero pyarrow bloat)."""
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -7,28 +7,35 @@ from hashlib import sha256
 from pathlib import Path
 import re
 from tempfile import NamedTemporaryFile
+import threading
 
-INSTALL = "python -m pip install duckdb pyarrow"
+import duckdb
+
+INSTALL = "python -m pip install duckdb"
 COLUMNS = ("symbol", "time", "open", "high", "low", "close", "volume")
+_WRITER_LOCK = threading.Lock()
+_WRITER_CON: duckdb.DuckDBPyConnection | None = None
+
+
+def _get_writer_conn() -> duckdb.DuckDBPyConnection:
+    global _WRITER_CON
+    if _WRITER_CON is None:
+        _WRITER_CON = duckdb.connect(":memory:")
+        _WRITER_CON.execute(
+            "CREATE TABLE IF NOT EXISTS _pq_bars(symbol VARCHAR, time VARCHAR, open DOUBLE, high DOUBLE, low DOUBLE, close DOUBLE, volume BIGINT)"
+        )
+    return _WRITER_CON
 
 
 def parquet_path(directory, symbol):
-    if not re.fullmatch(r"(?:US:)?[A-Z0-9][A-Z0-9.-]{0,30}", symbol):
+    if not re.fullmatch(r"(?:US:|OKX:)?[A-Z0-9][A-Z0-9.-]{0,30}", symbol):
         raise ValueError(f"Invalid symbol: {symbol!r}")
     return Path(directory) / (symbol.replace(":", "_") + ".parquet")
 
 
 def write_bars_parquet(parquet_dir, symbol, bars):
-    """Atomically replace this symbol's complete snapshot. Dates are ISO trading dates."""
-    try:
-        import pyarrow as pa
-        import pyarrow.parquet as pq
-    except ImportError as exc:
-        raise RuntimeError(f"Parquet 写入需要 pyarrow。安装命令：{INSTALL}") from exc
-
+    """Atomically replace this symbol's complete snapshot via DuckDB native ZSTD Parquet writer."""
     path = parquet_path(parquet_dir, symbol)
-    schema = pa.schema([("symbol", pa.string()), ("time", pa.string()),
-                        *[(k, pa.float64()) for k in COLUMNS[2:6]], ("volume", pa.int64())])
     rows = []
     seen = set()
     for bar in bars:
@@ -36,13 +43,34 @@ def write_bars_parquet(parquet_dir, symbol, bars):
         if day in seen:
             raise ValueError(f"Duplicate trading day: {symbol} {day}")
         seen.add(day)
-        rows.append({"symbol": symbol, "time": day, **{k: bar[k] for k in COLUMNS[2:]}})
-    table = pa.Table.from_pylist(rows, schema=schema)
+        rows.append(
+            (
+                symbol,
+                day,
+                float(bar["open"]),
+                float(bar["high"]),
+                float(bar["low"]),
+                float(bar["close"]),
+                int(bar["volume"]),
+            )
+        )
+
     path.parent.mkdir(parents=True, exist_ok=True)
     with NamedTemporaryFile(dir=path.parent, suffix=".tmp", delete=False) as tmp:
         temporary = Path(tmp.name)
     try:
-        pq.write_table(table, temporary, compression="zstd")
+        with _WRITER_LOCK:
+            con = _get_writer_conn()
+            con.execute("DELETE FROM _pq_bars")
+            chunk_size = 500
+            for start in range(0, len(rows), chunk_size):
+                chunk = rows[start : start + chunk_size]
+                placeholders = ",".join(["(?,?,?,?,?,?,?)"] * len(chunk))
+                flat = []
+                for r in chunk:
+                    flat.extend(r)
+                con.execute(f"INSERT INTO _pq_bars VALUES {placeholders}", flat)
+            con.execute("COPY _pq_bars TO ? (FORMAT PARQUET, COMPRESSION ZSTD)", [str(temporary)])
         temporary.replace(path)
     finally:
         temporary.unlink(missing_ok=True)
@@ -51,10 +79,6 @@ def write_bars_parquet(parquet_dir, symbol, bars):
 
 def query_universe_bars_duckdb(parquet_dir, symbols, start_date, end_date):
     """Return ordered daily rows in an inclusive interval. Missing symbols yield no rows."""
-    try:
-        import duckdb
-    except ImportError as exc:
-        raise RuntimeError(f"Parquet 查询需要 duckdb。安装命令：{INSTALL}") from exc
     start, end = (date.fromisoformat(str(v)).isoformat() for v in (start_date, end_date))
     if start > end:
         raise ValueError("start_date > end_date")
@@ -63,21 +87,23 @@ def query_universe_bars_duckdb(parquet_dir, symbols, start_date, end_date):
     if not files:
         return []
     with duckdb.connect() as con:
-        result = con.execute("""
+        result = con.execute(
+            """
             SELECT symbol, time, open, high, low, close, volume FROM read_parquet(?)
             WHERE time BETWEEN ? AND ? ORDER BY symbol, time
-        """, [files, start, end]).fetchall()
+            """,
+            [files, start, end],
+        ).fetchall()
     return [dict(zip(COLUMNS, row, strict=True)) for row in result]
 
 
 def generate_synthetic_universe_sample(base_bars, symbols):
-    """Return {symbol: bars} for benchmark use only. Accept one series or a map of seeds.
-
-    Each symbol deterministically selects a source series and fixed price/volume scales.
-    Source dates and OHLC order survive; the generated values are not market observations.
-    """
-    seeds = ([list(base_bars[k]) for k in sorted(base_bars)] if isinstance(base_bars, Mapping)
-             else [list(base_bars)])
+    """Return {symbol: bars} for benchmark use only. Accept one series or a map of seeds."""
+    seeds = (
+        [list(base_bars[k]) for k in sorted(base_bars)]
+        if isinstance(base_bars, Mapping)
+        else [list(base_bars)]
+    )
     if not seeds or not all(seeds):
         raise ValueError("行情种子不能为空")
     sample = {}
@@ -86,9 +112,12 @@ def generate_synthetic_universe_sample(base_bars, symbols):
         price_factor = (50 + seed % 300) / 100
         volume_factor = (40 + (seed // 300) % 200) / 100
         sample[symbol] = [
-            {"symbol": symbol, "time": b["time"],
-             **{k: round(float(b[k]) * price_factor, 4) for k in COLUMNS[2:6]},
-             "volume": round(int(b["volume"]) * volume_factor)}
+            {
+                "symbol": symbol,
+                "time": b["time"],
+                **{k: round(float(b[k]) * price_factor, 4) for k in COLUMNS[2:6]},
+                "volume": round(int(b["volume"]) * volume_factor),
+            }
             for b in seeds[seed % len(seeds)]
         ]
     return sample

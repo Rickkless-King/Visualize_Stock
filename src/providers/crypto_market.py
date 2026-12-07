@@ -1,11 +1,13 @@
-"""OKX 公共现货与美股代币实时行情 / 已收盘日线拆分读取器."""
+"""OKX 公共现货与美股代币实时行情 / 已收盘日线拆分 / 5 分钟分时序列读取器."""
 from __future__ import annotations
 
 from datetime import datetime, timezone
-import json
 import re
+import threading
+import time
 from typing import Any
-from urllib.request import Request, urlopen
+
+from providers.http_pool import get_http_client
 
 PAIRS: dict[str, tuple[str, str]] = {
     "BTC-USDT": ("比特币", "Bitcoin"),
@@ -20,6 +22,8 @@ PAIRS: dict[str, tuple[str, str]] = {
 }
 
 CRYPTO_PAIR_RE = re.compile(r"^[A-Z0-9]{2,12}-USDT$")
+_OKX_CACHE_LOCK = threading.Lock()
+_OKX_INTRADAY_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 
 
 def is_supported_okx_pair(pair: str) -> bool:
@@ -29,9 +33,9 @@ def is_supported_okx_pair(pair: str) -> bool:
 
 def _okx_get(path_and_query: str, timeout: float = 8.0) -> dict[str, Any]:
     url = f"https://www.okx.com{path_and_query}"
-    req = Request(url, headers={"User-Agent": "VisualizeStock/2.0"})
-    with urlopen(req, timeout=timeout) as response:
-        payload = json.load(response)
+    resp = get_http_client().get(url, timeout=timeout)
+    resp.raise_for_status()
+    payload = resp.json()
     if payload.get("code") != "0":
         raise ValueError(f"OKX 接口不可用: {payload.get('msg') or payload.get('code')}")
     return payload
@@ -70,8 +74,29 @@ def fetch_okx_daily(pair: str, timeout: float = 10.0) -> list[dict[str, Any]]:
     return closed_bars
 
 
-def fetch_okx_live_session(pair: str, closed_bars: list[dict[str, Any]] | None = None, timeout: float = 6.0) -> dict[str, Any]:
-    """拉取 OKX 实时最新价与当日未收盘 UTC 分时点序列，供画布右侧呼吸闪烁折线使用."""
+def fetch_okx_intraday_series(pair: str, closed_bars: list[dict[str, Any]] | None = None, timeout: float = 6.0) -> dict[str, Any]:
+    """为 OKX 加密/美股代币提供当日 UTC 5 分钟分时曲线与实时报价（带 15s 缓存）."""
+    clean_pair = (pair or "").upper().removeprefix("OKX:").strip()
+    now_mono = time.monotonic()
+    with _OKX_CACHE_LOCK:
+        hit = _OKX_INTRADAY_CACHE.get(clean_pair)
+        if hit and (now_mono - hit[0]) < 15.0:
+            return dict(hit[1])
+
+    live = fetch_okx_live_session(clean_pair, closed_bars=closed_bars, timeout=timeout, bar="5m", limit=288)
+    with _OKX_CACHE_LOCK:
+        _OKX_INTRADAY_CACHE[clean_pair] = (now_mono, dict(live))
+    return live
+
+
+def fetch_okx_live_session(
+    pair: str,
+    closed_bars: list[dict[str, Any]] | None = None,
+    timeout: float = 6.0,
+    bar: str = "15m",
+    limit: int = 100,
+) -> dict[str, Any]:
+    """拉取 OKX 实时最新价与当日未收盘 UTC 分时点序列."""
     clean_pair = (pair or "").upper().removeprefix("OKX:").strip()
     if not is_supported_okx_pair(clean_pair):
         raise ValueError(f"Unsupported spot pair: {pair}")
@@ -84,7 +109,7 @@ def fetch_okx_live_session(pair: str, closed_bars: list[dict[str, Any]] | None =
     ticker_row = (ticker_payload.get("data") or [{}])[0]
     last_price = float(ticker_row.get("last") or prev_close or 0.0)
 
-    intraday_payload = _okx_get(f"/api/v5/market/candles?instId={clean_pair}&bar=15m&limit=100", timeout=timeout)
+    intraday_payload = _okx_get(f"/api/v5/market/candles?instId={clean_pair}&bar={bar}&limit={limit}", timeout=timeout)
     intraday_points: list[dict[str, Any]] = []
     for row in reversed(intraday_payload.get("data") or []):
         ts_ms = int(row[0])

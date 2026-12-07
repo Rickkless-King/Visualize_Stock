@@ -1,15 +1,8 @@
-"""Stage 02 · 核心计算引擎：E/S/D/! 关键事件图钉休市顺延与量能 P10~P90 参考带检测器.
-
-设计铁律（对齐 docs/ARCHITECTURE.md 与 docs/PRODUCT_VISION.md）：
-1. 休市自动顺延 (Snap-to-Bar)：盘后、周末或美股法定节假日的事件，统一顺延锚定到「第一个 >= 生效日期」的真实交易日 K 线；若事件发生在最后一根 K 线之后的未来，返回 None（严禁倒贴回当前 K 线制造未来函数假象）。
-2. 可复算异动与统计参考带：跳空幅度、放量倍数与前 20 周期 P10~P90 成交量分位数参考带 100% 由固定 Python 代码只读计算（严格不含当日，杜绝自我稀释与前视偏差），并附历史落带覆盖率回放。
-3. 默认降噪分级：财报 [E] 与拆股 [S] 默认点亮 (default_visible=True)；分红 [D] 与异动 [!] 后端照常算好但默认折叠 (default_visible=False)，供顶栏按需一键开启。
-4. 跨周期天然兼容：因为周线/月线/季线的 time 锚定在桶内最后一个真实交易日，同一套 snap_pin_to_bar 零改动即可把图钉精准吸附到日线、周线、月线与季线上！
-"""
-
+"""Stage 02 · 核心计算引擎：E/S/D/! 图钉二分顺延对齐 + 单遍复用量能 P10~P90 参考带检测器."""
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from bisect import bisect_left
+from datetime import date, timedelta
 from typing import Any
 
 from storage.bars_store import US_MARKET_HOLIDAYS
@@ -18,17 +11,16 @@ BarDict = dict[str, Any]
 PinDict = dict[str, Any]
 
 PIN_COLORS = {
-    "E": "#38bdf8",  # 财报 Earnings（天蓝色 · 默认显示）
-    "S": "#a855f7",  # 拆股 Split（紫罗兰 · 默认显示）
-    "D": "#4ade80",  # 分红 Dividends（翠绿色 · 按需开启）
-    "!": "#f59e0b",  # 跳空/放量异动 Anomaly（琥珀黄 · 按需开启）
+    "E": "#38bdf8",
+    "S": "#a855f7",
+    "D": "#4ade80",
+    "!": "#f59e0b",
 }
 
 CATEGORY_SORT_ORDER = {"E": 0, "S": 1, "D": 2, "!": 3}
 
 
 def _linear_percentile(sorted_vals: list[int], q: float) -> int:
-    """在已升序排列的整数序列上计算线性插值分位数（如 q=0.10 对应 P10，零外部重型库依赖）."""
     if not sorted_vals:
         return 0
     if len(sorted_vals) == 1:
@@ -54,7 +46,7 @@ def calc_volume_reference_band(past_bars: list[BarDict]) -> dict[str, Any]:
 
 
 def compute_volume_band_series(bars: list[BarDict], vol_window: int = 20) -> dict[str, Any]:
-    """逐根滚动计算前 20 周期 P10~P90 成交量参考带，并统计真实成交量落入参考带的历史覆盖率."""
+    """单遍滚动计算前 20 周期 P10~P90 成交量参考带（并保留精确 avg_vol 供下游零重算复用）."""
     if len(bars) <= vol_window:
         return {
             "vol_window": vol_window,
@@ -68,22 +60,28 @@ def compute_volume_band_series(bars: list[BarDict], vol_window: int = 20) -> dic
     points: list[dict[str, Any] | None] = [None] * vol_window
     in_band_count = 0
     evaluated_count = len(bars) - vol_window
+    vols_all = [int(b["volume"]) for b in bars]
 
     for i in range(vol_window, len(bars)):
         cur_bar = bars[i]
-        band = calc_volume_reference_band(bars[i - vol_window : i])
-        cur_vol = int(cur_bar["volume"])
-        in_band = band["p10_vol"] <= cur_vol <= band["p90_vol"]
+        window_sorted = sorted(vols_all[i - vol_window : i])
+        avg_v = sum(window_sorted) / vol_window
+        p10 = _linear_percentile(window_sorted, 0.10)
+        p50 = _linear_percentile(window_sorted, 0.50)
+        p90 = _linear_percentile(window_sorted, 0.90)
+        cur_vol = vols_all[i]
+        in_band = p10 <= cur_vol <= p90
         if in_band:
             in_band_count += 1
         points.append(
             {
                 "time": cur_bar["time"],
                 "volume": cur_vol,
-                "avg_vol": int(round(band["avg_vol"])),
-                "p10_vol": band["p10_vol"],
-                "p50_vol": band["p50_vol"],
-                "p90_vol": band["p90_vol"],
+                "avg_vol": int(round(avg_v)),
+                "avg_vol_exact": avg_v,
+                "p10_vol": p10,
+                "p50_vol": p50,
+                "p90_vol": p90,
                 "in_band": in_band,
             }
         )
@@ -108,7 +106,6 @@ def make_pin(
     summary: str = "",
     facts: dict[str, Any] | None = None,
 ) -> PinDict:
-    """按 ARCHITECTURE.md 的 ChartPin 契约组装一颗标准图钉字典（已写好，直接调用即可）."""
     clean_sym = symbol.replace(":", "_").lower()
     clean_date = bar_time.replace("-", "")
     cat_slug = "bang" if category == "!" else category.lower()
@@ -130,7 +127,6 @@ def make_pin(
 
 
 def format_anomaly_text(gap_pct: float, vol_ratio: float) -> tuple[str, str]:
-    """根据跳空百分比和放量倍数生成直观中文标题与摘要."""
     direction = "高开" if gap_pct >= 0 else "低开"
     title = f"异动提醒：跳空{direction} {gap_pct:+.2f}% · 量比 {vol_ratio:.2f}x"
     summary = f"开盘较前收跳空 {gap_pct:+.2f}%，成交量为前20周期均量的 {vol_ratio:.2f} 倍。"
@@ -149,7 +145,6 @@ def build_anomaly_pin(
     gap_pct_threshold: float = 3.0,
     vol_ratio_threshold: float = 2.0,
 ) -> PinDict:
-    """将达标的异动指标、前20日 P10~P90 量能带事实与新闻时间戳打包成一颗完整的 [!] 图钉."""
     title, base_summary = format_anomaly_text(gap_pct, vol_ratio)
     triggers: list[str] = []
     if abs(gap_pct) >= gap_pct_threshold:
@@ -196,61 +191,25 @@ def build_anomaly_pin(
     return make_pin(symbol, cur_bar["time"], cur_bar["time"], "!", title, summary, facts=facts)
 
 
-# =====================================================================
-# 积木 1（Step 2.1）：休市顺延对齐器 —— snap_pin_to_bar
-# =====================================================================
 def snap_pin_to_bar(
     event_date: str,
     bars: list[BarDict],
     after_close: bool = False,
+    _bar_times: list[str] | None = None,
 ) -> str | None:
-    """将事件日期顺延对齐到 K 线序列中第一个能反映该消息的真实交易日 bar['time'].
-
-    🔗 全链路位置：
-      • 谁触发我：你在网页切换『日线 / 周线 / 月线』时 -> server.py -> build_all_pins() 逐颗调用我；
-      • 上游传什么进来：event_date（如周五 '2026-01-16'）、已按时间升序排好的 bars 列表、after_close（是否盘后发布）；
-      • 我的返回值交给谁：已发生事件返回对齐后的 K 线日期（如 '2026-01-20'）画上历史 K 线；未来未发生事件返回 None（绝不倒贴回历史 K 线，由右侧未来催化水平轨专门承接）！
-    """
+    """二分查找 O(log N) 将事件日期顺延对齐到第一个 >= target_date 的真实交易日."""
     if not bars:
         return None
-
-    # 已帮你算好「消息真正能反映进交易的最早目标日期 target_date」：
-    # 如果是盘后发布（after_close=True），当天 16:00 收盘价已定格，生效日往后推 1 天
     if after_close:
-        dt = datetime.strptime(event_date, "%Y-%m-%d").date() + timedelta(days=1)
-        target_date = dt.strftime("%Y-%m-%d")
+        target_date = (date.fromisoformat(event_date) + timedelta(days=1)).isoformat()
     else:
         target_date = event_date
 
-    # -----------------------------------------------------------------
-    # 🌱 Step 2.1 温柔填空（仅需写 4 行最朴素的 for + if + return！）
-    #
-    # 🎬 两条真数据慢动作回放：
-    # 假设英伟达在周五 '2026-01-16' 盘后（after_close=True）发派息公告：
-    # 上面已算出 target_date = '2026-01-17'（周六）；而下周一 01-19 马丁路德金日休市，
-    # 所以 bars 里紧挨着的两根真实日线依次是：
-    #   第 1 根 bar: {"time": "2026-01-16", "close": 186.23, ...}
-    #   第 2 根 bar: {"time": "2026-01-20", "close": 178.07, ...}
-    # • 第 1 轮循环拿出 '2026-01-16'：判断 bar["time"] >= target_date -> '2026-01-16' >= '2026-01-17' 为 False，不进 if，继续下一轮；
-    # • 第 2 轮循环拿出 '2026-01-20'：判断 bar["time"] >= target_date -> '2026-01-20' >= '2026-01-17' 为 True！
-    #   当场执行 return bar["time"] -> 精准返回 '2026-01-20'（自动跨过周末 + 周一法定假日！）；
-    # • 如果整个 for 循环全跑完了都没找到（比如 2026-12-20 的未来事件），在循环外顶格 return None。
-    #
-    # ✍️ 温暖中文分步提示（共 4 行，删掉下方 NotImplementedError 后填入）：
-    #   1) 写 for bar in bars: 按顺序拿出每一根 K 线字典；
-    #   2) 缩进一层写 if bar["time"] >= target_date:
-    #   3) 再缩进一层写 return bar["time"]
-    #   4) 退回到跟 for 对齐的位置（循环外面！），写 return None
-    # -----------------------------------------------------------------
-    for bar in bars:
-        if bar["time"]>=target_date:
-            return bar["time"] # 函数只要撞上return，整个函数立刻断电，后面的代码一行都不会再跑，剩下的循环也一轮都不会再转
-    return None 
+    times = _bar_times if _bar_times is not None else [b["time"] for b in bars]
+    pos = bisect_left(times, target_date)
+    return times[pos] if pos < len(times) else None
 
 
-# =====================================================================
-# 积木 2（Step 2.2）：可复算异动与 P10~P90 量能参考带扫描器
-# =====================================================================
 def detect_gap_volume_pins(
     symbol: str,
     bars: list[BarDict],
@@ -258,65 +217,54 @@ def detect_gap_volume_pins(
     vol_ratio_threshold: float = 2.0,
     vol_window: int = 20,
     news_events: list[dict[str, Any]] | None = None,
+    _band_report: dict[str, Any] | None = None,
 ) -> list[PinDict]:
-    """只读遍历 K 线列表，扫描跳空 ≥3% 或前20日均量 ≥2倍 的异动日，附 P10~P90 参考带与覆盖率.
-
-    🔗 全链路位置：
-      • 谁触发我：build_all_pins() 在组装全图图钉时调用我；
-      • 上游传什么进来：symbol（如 'US:NVDA'）、bars（251 根日线或 53 根周线）以及新闻时间戳表；
-      • 我的返回值交给谁：返回所有琥珀色 '[!]' 异动图钉列表（自带前20周期 P10~P90 参考带与落带率事实卡）。
-    """
+    """只读扫描跳空 >=3% 或前20日均量 >=2倍 异动日（直接复用已算好的量能带，零重复排序）."""
     if len(bars) <= vol_window:
         return []
 
-    band_report = compute_volume_band_series(bars, vol_window=vol_window)
+    band_report = _band_report or compute_volume_band_series(bars, vol_window=vol_window)
     coverage_pct = band_report["coverage_pct"]
+    band_points = band_report["points"]
     news_map = {item["bar_time"]: item for item in (news_events or []) if "bar_time" in item}
     pins: list[PinDict] = []
 
     for i in range(vol_window, len(bars)):
         prev_close = float(bars[i - 1]["close"])
         cur_bar = bars[i]
-        past_bars = bars[i - vol_window : i]
-        band = calc_volume_reference_band(past_bars)
-        avg_vol = band["avg_vol"]
-
+        pt = band_points[i]
+        if pt is None:
+            continue
+        avg_vol = float(pt.get("avg_vol_exact") or pt["avg_vol"])
         if prev_close <= 0 or avg_vol <= 0:
             continue
 
-        # -------------------------------------------------------------
-        # 🌱 Step 2.2 温柔填空（仅需写约 6 行代码，含循环外最后的 return pins！）
-        #
-        # 🎬 两条真数据慢动作回放（来自真实 nvda_daily.csv）：
-        # • 第 1 天（平淡日 '2026-08-26'）：prev_close=213.05, open=212.64, vol=1.799亿, avg_vol=1.18亿
-        #   -> gap_pct = -0.19%, vol_ratio = 1.52x -> 既没满 3% 也没满 2.0 倍，if 不成立，跳过！
-        # • 第 2 天（财报次日 '2026-08-27'）：prev_close=209.66, open=222.86, vol=2.989亿, avg_vol=1.168亿
-        #   -> gap_pct = (222.86 - 209.66) / 209.66 * 100 = +6.30
-        #   -> vol_ratio = 298909800 / 116800000 = 2.56
-        #   -> abs(gap_pct) >= 3.0 成立！调 build_anomaly_pin(...) 造出图钉并 pins.append(pin) 装入篮子！
-        #
-        # ✍️ 温暖中文分步提示（删掉下方 NotImplementedError 后填入）：
-        #   1) 算跳空百分比：gap_pct = (cur_bar["open"] - prev_close) / prev_close * 100
-        #   2) 算放量倍数：vol_ratio = cur_bar["volume"] / avg_vol
-        #   3) 判断是否达标（别忘了给 gap_pct 套 abs() 兼顾向下跳空大跌！）：
-        #      if abs(gap_pct) >= gap_pct_threshold or vol_ratio >= vol_ratio_threshold:
-        #   4) 缩进调现成打包器：
-        #      pin = build_anomaly_pin(symbol, cur_bar, prev_close, gap_pct, vol_ratio, band, coverage_pct, news_map.get(cur_bar["time"]))
-        #   5) 把图钉放进列表：pins.append(pin)   （💡 防坑口诀：直接写 pins.append(pin)，左边千万别写 pins = ！）
-        #   6) 确认最底下（for 循环外面！）保留 return pins
-        # -------------------------------------------------------------
-        gap_pct=(cur_bar["open"]-prev_close)/prev_close *100
-        vol_ratio=cur_bar["volume"]/avg_vol
-        if abs(gap_pct)>=gap_pct_threshold or vol_ratio >=vol_ratio_threshold:
-            pin=build_anomaly_pin(symbol,cur_bar,prev_close,gap_pct,vol_ratio,band,coverage_pct,news_map.get(cur_bar["time"]))
+        gap_pct = (cur_bar["open"] - prev_close) / prev_close * 100
+        vol_ratio = cur_bar["volume"] / avg_vol
+        if abs(gap_pct) >= gap_pct_threshold or vol_ratio >= vol_ratio_threshold:
+            band = {
+                "avg_vol": avg_vol,
+                "p10_vol": pt["p10_vol"],
+                "p50_vol": pt["p50_vol"],
+                "p90_vol": pt["p90_vol"],
+            }
+            pin = build_anomaly_pin(
+                symbol,
+                cur_bar,
+                prev_close,
+                gap_pct,
+                vol_ratio,
+                band,
+                coverage_pct,
+                news_map.get(cur_bar["time"]),
+                gap_pct_threshold=gap_pct_threshold,
+                vol_ratio_threshold=vol_ratio_threshold,
+            )
             pins.append(pin)
 
     return pins
 
 
-# =====================================================================
-# 积木 3：图钉总装器 —— 合并 E / S（默认显）与 D / !（按需显）并跨周期吸附
-# =====================================================================
 def build_all_pins(
     symbol: str,
     bars: list[BarDict],
@@ -325,8 +273,10 @@ def build_all_pins(
     split_events: list[dict[str, Any]] | None = None,
     dividend_events: list[dict[str, Any]] | None = None,
     news_events: list[dict[str, Any]] | None = None,
+    *,
+    band_report: dict[str, Any] | None = None,
 ) -> list[PinDict]:
-    """将公司事件 (E/S/D) 经休市顺延吸附至当前周期 K 线，并与可复算异动 (!) 合并排序返回."""
+    """将公司事件 (E/S/D) 经二分休市顺延吸附至当前周期 K 线，并与异动 (!) 合并排序返回."""
     if not bars:
         return []
 
@@ -336,12 +286,13 @@ def build_all_pins(
     d_list = dividend_events if dividend_events is not None else ev_bundle.get("dividends", [])
     n_list = news_events if news_events is not None else ev_bundle.get("news", [])
 
+    bar_times = [b["time"] for b in bars]
     bar_lookup = {b["time"]: b for b in bars}
-    pins = detect_gap_volume_pins(symbol, bars, news_events=n_list)
+    pins = detect_gap_volume_pins(symbol, bars, news_events=n_list, _band_report=band_report)
 
     for category, event_list in (("E", e_list), ("S", s_list), ("D", d_list)):
         for ev in event_list:
-            bar_time = snap_pin_to_bar(ev["date"], bars, after_close=bool(ev.get("after_close", False)))
+            bar_time = snap_pin_to_bar(ev["date"], bars, after_close=bool(ev.get("after_close", False)), _bar_times=bar_times)
             if bar_time is None:
                 continue
             matched_bar = bar_lookup.get(bar_time, {})
@@ -376,9 +327,6 @@ def build_all_pins(
     )
 
 
-# =====================================================================
-# 积木 4（v2.4 同轴前瞻扩展）：未来催化水平鱼骨轨组装器与双轨策展硬门禁
-# =====================================================================
 ALLOWED_FUTURE_CATEGORIES = {"E", "S", "D", "C", "I", "H", "M"}
 MAX_FUTURE_CATALYSTS_30D = 5
 
@@ -388,13 +336,12 @@ def generate_future_trading_days(
     slot_count: int = 24,
     holidays: set[str] | None = None,
 ) -> list[str]:
-    """从最后一根真实日线往后推算未来 N 个有效美股交易日（自动跳过周末与 NYSE 法定休市日）."""
     known_holidays = US_MARKET_HOLIDAYS if holidays is None else holidays
-    cur = datetime.strptime(last_bar_date, "%Y-%m-%d").date()
+    cur = date.fromisoformat(last_bar_date)
     future_days: list[str] = []
     while len(future_days) < slot_count:
         cur += timedelta(days=1)
-        d_str = cur.strftime("%Y-%m-%d")
+        d_str = cur.isoformat()
         if cur.weekday() < 5 and d_str not in known_holidays:
             future_days.append(d_str)
     return future_days
@@ -408,14 +355,12 @@ def build_future_horizon(
     visual_slots: int | None = None,
     holidays: set[str] | None = None,
 ) -> dict[str, Any]:
-    """将尚未发生的未来重磅催化投影至右侧水平虚点参考轨（支持 1D/1W/1M/1Q 全周期等比映射不丢事件）."""
     if not bars:
         return {"anchor_price": 0.0, "future_dates": [], "events": []}
 
     last_bar = bars[-1]
     last_date = last_bar["time"]
     anchor_price = float(last_bar["close"])
-    # 始终扫描完整 horizon_slots 个未来交易日（默认 24 个交易日 ≈ 5 周），绝不因切到周/月/季线而漏掉中远期催化！
     scan_days = generate_future_trading_days(last_date, slot_count=horizon_slots, holidays=holidays)
     eff_visual_slots = max(4, visual_slots if visual_slots is not None else horizon_slots)
     if eff_visual_slots == horizon_slots:
@@ -428,7 +373,6 @@ def build_future_horizon(
     ev_bundle = corporate_events or {}
 
     candidates: list[dict[str, Any]] = []
-    # 轨道 A：固定日历直通（snap_pin_to_bar 返回 None 的未来财报/拆股/分红自动分流至此）
     for cat in ("earnings", "splits", "dividends"):
         cat_badge = {"earnings": "E", "splits": "S", "dividends": "D"}[cat]
         for item in ev_bundle.get(cat, []):
@@ -446,7 +390,6 @@ def build_future_horizon(
                     }
                 )
 
-    # 轨道 B：CatalystCurator 子代理严选事件（硬门禁：必须命中白名单类别 + 必填原文链接防日期幻觉）
     for item in ev_bundle.get("future_catalysts", []):
         if item.get("date", "") <= last_date:
             continue
@@ -457,7 +400,6 @@ def build_future_horizon(
         candidates.append(dict(item))
 
     candidates.sort(key=lambda x: x["date"])
-    # 密度硬上限：未来窗口最多保留前 5 条高影响事件，杜绝公关稿刷成“牛皮癣”
     curated = candidates[:MAX_FUTURE_CATALYSTS_30D]
 
     projected: list[dict[str, Any]] = []
@@ -468,7 +410,6 @@ def build_future_horizon(
         if eff_visual_slots == len(scan_days):
             vis_slot = day_idx
         else:
-            # 在周线/月线/季线视图下，按未来时间先后与交易日跨度平滑映射至右侧视觉槽位，保持全部事件清晰可见
             vis_slot = max(
                 1,
                 min(
