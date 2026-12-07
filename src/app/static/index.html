@@ -794,6 +794,7 @@
       $('cntE').textContent = cnt.E; $('cntS').textContent = cnt.S; $('cntD').textContent = cnt.D; $('cntBang').textContent = cnt['!'];
       renderLiveBanner();
       if (autoNameActiveSheet()) schedulePersistSheet('');
+      connectTickStream();
 
       // 核心空间规则：Agent 打开时严格只看「过去+当下实时轨迹」；收折后才向右展示未来催化时间轴！
       const liveEnd = getLiveEndSlot();
@@ -861,8 +862,46 @@
       return [...syms];
     }
 
-    // 1 秒节拍：只读服务端常驻报价快照（纯内存），刷新当前标的现价与涨跌幅。
+    function applyLiveTick(tick) {
+      if (!tick || !tick.last_price) return;
+      const prev = Number(state.liveSession.prev_close) || 0;
+      const next = Number(tick.last_price);
+      if (!(prev > 0)) return;
+      if (Number(state.liveSession.last_price) === next) return;
+      state.liveSession = {
+        ...state.liveSession,
+        last_price: next,
+        change_pct: Math.round((next - prev) / prev * 10000) / 100,
+      };
+      renderLiveBanner();
+      if (state.layoutMode === '1x1') requestBaseRender();
+    }
+
+    // 服务端主动推：快照一变就下发，省掉「浏览器每秒去问」的往返与等待。
+    let tickStream = null, tickStreamKey = '', tickStreamLive = false;
+    function connectTickStream() {
+      if (!window.EventSource || !state.symbol) return;
+      const syms = collectLiveSymbols();
+      const key = syms.join(',');
+      if (tickStream && tickStreamKey === key) return;
+      if (tickStream) { tickStream.close(); tickStream = null; }
+      tickStreamKey = key;
+      try {
+        tickStream = new EventSource(`/api/market/stream?symbols=${encodeURIComponent(key)}`);
+        tickStream.addEventListener('ticks', ev => {
+          tickStreamLive = true;
+          let payload;
+          try { payload = JSON.parse(ev.data); } catch (_) { return; }
+          const ticks = payload.ticks || {};
+          applyLiveTick(ticks[state.symbol] || ticks[shortSym(state.symbol)]);
+        });
+        tickStream.onerror = () => { tickStreamLive = false; };
+      } catch (_) { tickStreamLive = false; }
+    }
+
+    // 兜底轮询：仅在 SSE 不可用（或断线）时启用，避免双通道重复更新。
     setInterval(async () => {
+      if (tickStreamLive) return;
       if (document.visibilityState !== 'visible' || !state.symbol) return;
       const syms = collectLiveSymbols();
       if (!syms.length) return;
@@ -870,19 +909,7 @@
         const r = await fetch(`/api/market/ticks?symbols=${encodeURIComponent(syms.join(','))}`);
         if (!r.ok) return;
         const ticks = (await r.json()).ticks || {};
-        const t = ticks[state.symbol] || ticks[shortSym(state.symbol)];
-        if (!t || !t.last_price) return;
-        const prev = Number(state.liveSession.prev_close) || 0;
-        const next = Number(t.last_price);
-        if (prev > 0) {
-          state.liveSession = {
-            ...state.liveSession,
-            last_price: next,
-            change_pct: Math.round((next - prev) / prev * 10000) / 100,
-          };
-          renderLiveBanner();
-          if (state.layoutMode === '1x1') requestBaseRender();
-        }
+        applyLiveTick(ticks[state.symbol] || ticks[shortSym(state.symbol)]);
       } catch (_) {}
     }, 1000);
 

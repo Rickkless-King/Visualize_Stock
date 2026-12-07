@@ -8,15 +8,17 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections import OrderedDict
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+import json
 import os
 from pathlib import Path
 import threading
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 import httpx
@@ -223,6 +225,34 @@ def create_app(
     app = FastAPI(title="Visualize_Stock Desk 2.0 API", version="2.0.0")
     install_public_guard(app)
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+    @app.get("/api/market/stream")
+    async def api_market_stream(request: Request, symbols: str = Query(default="")) -> StreamingResponse:
+        """SSE 推送：枢纽快照一变就推给浏览器，取代「每秒轮询」的等待成本."""
+        hub = get_hub()
+        wanted = [s.upper().removeprefix("US:").strip() for s in symbols.split(",") if s.strip()]
+        if wanted:
+            hub.ensure(t for t in wanted if not t.startswith("OKX"))
+
+        async def _gen():
+            last_ver = -1
+            # 先补一帧当前快照，避免连上后要等下一轮才有价
+            while True:
+                if await request.is_disconnected():
+                    return
+                ver = hub.version()
+                if ver != last_ver:
+                    last_ver = ver
+                    payload = hub.peek_many(wanted) if wanted else hub.snapshot()
+                    frame = json.dumps({"v": ver, "ticks": payload}, ensure_ascii=False)
+                    yield f"event: ticks\ndata: {frame}\n\n"
+                await asyncio.sleep(0.05)
+
+        return StreamingResponse(
+            _gen(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no", "Connection": "keep-alive"},
+        )
 
     @app.get("/api/market/ticks")
     def api_market_ticks(symbols: str = Query(default="", description="逗号分隔标的，留空返回整个观察池")) -> dict[str, Any]:
