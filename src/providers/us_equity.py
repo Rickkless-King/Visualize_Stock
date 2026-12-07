@@ -389,7 +389,19 @@ CNBC_EXT_QUOTE_URL = (
     "?symbols={symbols}&requestMethod=itv&noform=1&partnerId=2&fund=1&exthrs=1&output=json"
 )
 _EXT_QUOTE_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
-_EXT_QUOTE_TTL_SECONDS = 20.0
+# 在途报价走 2 秒短缓存：轮询要能看见跳动，但也不能每个请求都打上游。
+_EXT_QUOTE_TTL_SECONDS = 2.0
+# 5 分钟分时序列走 30 秒长缓存：它本来就不是秒级数据，高频重拉只会被上游限流。
+_INTRADAY_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+_INTRADAY_TTL_SECONDS = 30.0
+
+
+def _to_price(raw: Any) -> float | None:
+    """把上游的 '137.06' / '+1.26%' / 空值 统一清洗为 float，失败返回 None."""
+    try:
+        return float(str(raw).replace(",", "").replace("%", "").replace("+", "").strip())
+    except (TypeError, ValueError):
+        return None
 
 
 def fetch_us_extended_quote(ticker: str, timeout: float = 5.0) -> dict[str, Any]:
@@ -412,27 +424,30 @@ def fetch_us_extended_quote(ticker: str, timeout: float = 5.0) -> dict[str, Any]
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         payload = json.loads(resp.read().decode("utf-8"))
     quotes = ((payload.get("FormattedQuoteResult") or {}).get("FormattedQuote") or [])
-    ext = (quotes[0].get("ExtendedMktQuote") or {}) if quotes else {}
+    head = quotes[0] if quotes else {}
+    ext = head.get("ExtendedMktQuote") or {}
 
     result: dict[str, Any] = {}
-    raw_last = str(ext.get("last") or "").replace(",", "").strip()
-    try:
-        last_val = float(raw_last)
-    except ValueError:
-        last_val = 0.0
-    if last_val > 0:
-        raw_pct = str(ext.get("change_pct") or "").replace("%", "").replace("+", "").strip()
-        try:
-            pct_val: float | None = float(raw_pct)
-        except ValueError:
-            pct_val = None
-        result = {
-            "last_price": round(last_val, 2),
-            "extended_pct": pct_val,
-            "extended_type": str(ext.get("type") or ""),
-            "extended_time": str(ext.get("last_timedate") or ""),
-            "source": "cnbc_extended",
-        }
+    extended_last = _to_price(ext.get("last"))
+    regular_last = _to_price(head.get("last"))
+    if extended_last and extended_last > 0:
+        result.update(
+            {
+                "extended_last": round(extended_last, 2),
+                "extended_pct": _to_price(ext.get("change_pct")),
+                "extended_type": str(ext.get("type") or ""),
+                "extended_time": str(ext.get("last_timedate") or ""),
+            }
+        )
+    if regular_last and regular_last > 0:
+        result["regular_last"] = round(regular_last, 2)
+    # 扩展时段报价存在时优先用它，否则用常规盘报价；具体时段由调用方决定。
+    if result.get("extended_type") and result.get("extended_last"):
+        result["last_price"] = result["extended_last"]
+        result["source"] = "cnbc_extended"
+    elif result.get("regular_last"):
+        result["last_price"] = result["regular_last"]
+        result["source"] = "cnbc_regular"
     if len(_EXT_QUOTE_CACHE) > 512:
         _EXT_QUOTE_CACHE.clear()
     _EXT_QUOTE_CACHE[clean_tk] = (time.monotonic(), dict(result))
@@ -440,64 +455,92 @@ def fetch_us_extended_quote(ticker: str, timeout: float = 5.0) -> dict[str, Any]
 
 
 def fetch_us_intraday_and_quote(ticker: str, timeout: float = 6.0) -> dict[str, Any]:
-    """拉取美股盘中 5 分钟实时分时点（含盘前/常规/盘后/23-5夜盘），用于绘制右侧呼吸闪烁折线."""
-    clean_tk = ticker.upper().removeprefix("US:").strip()
-    url = f"https://query1.finance.yahoo.com/v8/finance/chart/{clean_tk}?interval=5m&range=1d&includePrePost=true"
-    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (VisualizeStock/2.0)"})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        payload = json.loads(resp.read().decode("utf-8"))
-    result = (payload.get("chart") or {}).get("result", [{}])[0]
-    meta = result.get("meta") or {}
-    timestamps = result.get("timestamp") or []
-    quote = (result.get("indicators") or {}).get("quote", [{}])[0]
-    closes = quote.get("close") or []
+    """拉取 5 分钟分时点（30 秒缓存）+ 秒级在途现价（2 秒缓存），供呼吸折线使用.
 
-    intraday_points: list[dict[str, Any]] = []
-    for ts, c in zip(timestamps, closes):
-        if c is None:
-            continue
-        dt_et = datetime.fromtimestamp(int(ts), tz=NY_TZ)
-        intraday_points.append(
+    两层缓存刻意的非对称：分时序列是 5 分钟粒度，重拉无意义且会触发上游限流；
+    在途现价才是「看得见跳动」的关键，必须走最短路径。
+    """
+    clean_tk = ticker.upper().removeprefix("US:").strip()
+    snap = _INTRADAY_CACHE.get(clean_tk)
+    if snap and (time.monotonic() - snap[0]) < _INTRADAY_TTL_SECONDS:
+        cached = snap[1]
+        intraday_points = [dict(p) for p in cached["points"]]
+        regular_price = cached["regular_price"]
+        prev_close = cached["prev_close"]
+    else:
+        url = f"https://query1.finance.yahoo.com/v8/finance/chart/{clean_tk}?interval=5m&range=1d&includePrePost=true"
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (VisualizeStock/2.0)"})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+        result = (payload.get("chart") or {}).get("result", [{}])[0]
+        meta = result.get("meta") or {}
+        timestamps = result.get("timestamp") or []
+        quote = (result.get("indicators") or {}).get("quote", [{}])[0]
+        closes = quote.get("close") or []
+
+        intraday_points = []
+        for ts, c in zip(timestamps, closes):
+            if c is None:
+                continue
+            dt_et = datetime.fromtimestamp(int(ts), tz=NY_TZ)
+            intraday_points.append(
+                {
+                    "ts": int(ts),
+                    "time_label": dt_et.strftime("%m-%d %H:%M ET"),
+                    "price": round(float(c), 2),
+                }
+            )
+        regular_price = meta.get("regularMarketPrice")
+        prev_close = float(
+            meta.get("chartPreviousClose")
+            or meta.get("previousClose")
+            or (intraday_points[0]["price"] if intraday_points else 0.0)
+        )
+        if len(_INTRADAY_CACHE) > 256:
+            _INTRADAY_CACHE.clear()
+        _INTRADAY_CACHE[clean_tk] = (
+            time.monotonic(),
             {
-                "ts": int(ts),
-                "time_label": dt_et.strftime("%m-%d %H:%M ET"),
-                "price": round(float(c), 2),
-            }
+                "points": [dict(p) for p in intraday_points],
+                "regular_price": regular_price,
+                "prev_close": prev_close,
+            },
         )
 
     session_now = classify_us_session(time.time())
-    last_price = meta.get("regularMarketPrice") or (intraday_points[-1]["price"] if intraday_points else None)
+    try:
+        extended = fetch_us_extended_quote(clean_tk)
+    except Exception:
+        extended = {}
 
-    # 扩展时段（盘前 / 盘后 / 夜盘）另取在途价；Yahoo v8 的 postMarketPrice / preMarketPrice 字段并不存在。
-    extended: dict[str, Any] = {}
-    if session_now != "regular":
-        try:
-            extended = fetch_us_extended_quote(clean_tk)
-        except Exception:
-            extended = {}
+    ext_last = extended.get("extended_last") if extended.get("extended_type") else None
+    reg_last = extended.get("regular_last")
+    if session_now == "regular":
+        live_price = reg_last or extended.get("last_price") or regular_price
+        source = "cnbc_regular" if reg_last else "yahoo_v8_live"
+    else:
+        live_price = ext_last or reg_last or regular_price
+        source = extended.get("source") or "yahoo_v8_live"
 
-    prev_close = float(meta.get("chartPreviousClose") or meta.get("previousClose") or (intraday_points[0]["price"] if intraday_points else 0.0))
-    if extended.get("last_price"):
-        last_val = round(float(extended["last_price"]), 2)
-        # 在途价是真实发生的一笔成交，按当前时钟追加新点，绝不回写历史点。
-        if intraday_points and intraday_points[-1]["price"] != last_val:
+    last_val = round(float(live_price), 2) if live_price else 0.0
+    # 上一轮追加的临时在途点先摘掉，保证序列不无限膨胀、也不残留过期报价。
+    while intraday_points and intraday_points[-1].get("live"):
+        intraday_points.pop()
+    if last_val > 0 and intraday_points:
+        if session_now == "regular":
+            # 常规时段最后一根是进行中的 5 分钟 K，随最新价刷新属正常语义。
+            intraday_points[-1]["price"] = last_val
+        elif intraday_points[-1]["price"] != last_val:
             now_et = datetime.now(NY_TZ)
             intraday_points.append(
                 {
                     "ts": int(now_et.timestamp()),
                     "time_label": now_et.strftime("%m-%d %H:%M ET"),
                     "price": last_val,
+                    "live": True,
                     "extended": True,
                 }
             )
-        source = extended.get("source", "cnbc_extended")
-    else:
-        last_val = round(float(last_price), 2) if last_price is not None else 0.0
-        # 无在途价时：常规时段最后一根为进行中的 5 分钟 K，随最新价刷新属正常；
-        # 扩展时段取不到在途价则保持历史原样，不追加伪造点。
-        if session_now == "regular" and last_val > 0 and intraday_points:
-            intraday_points[-1]["price"] = last_val
-        source = "yahoo_v8_live"
 
     change_pct = round((last_val - prev_close) / prev_close * 100, 2) if prev_close > 0 and last_val > 0 else 0.0
     return {

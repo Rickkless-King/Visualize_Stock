@@ -14,7 +14,7 @@
       <span class="autosave-toast" id="autosaveToast">已实时保存</span>
       <span class="session-dot" id="liveSessionPill">
         <span class="live-indicator-dot" id="liveDot"></span>
-        <span id="liveSessionText">美东时间 --:--:--</span>
+        <span id="liveSessionText">美东时间 --:--:--</span><span id="livePrice"></span>
       </span>
       <button type="button" id="btnThemeToggle" class="btn btn-sm" title="切换深色 / 浅色研报主题"></button>
       <button type="button" id="btnOpenVault" class="btn btn-sm" title="配置模型连接与 API Key"></button>
@@ -769,7 +769,7 @@
       const cnt = { E: 0, S: 0, D: 0, '!': 0 };
       state.pins.forEach(p => { if (cnt[p.category] !== undefined) cnt[p.category] += 1; });
       $('cntE').textContent = cnt.E; $('cntS').textContent = cnt.S; $('cntD').textContent = cnt.D; $('cntBang').textContent = cnt['!'];
-      updateLiveSessionBanner();
+      renderLiveBanner();
 
       // 核心空间规则：Agent 打开时严格只看「过去+当下实时轨迹」；收折后才向右展示未来催化时间轴！
       const liveEnd = getLiveEndSlot();
@@ -793,20 +793,39 @@
       return true;
     }
 
-    function updateLiveSessionBanner() {
+    let _lastPaintedPrice = null;
+    // 现价单独成节点：每次变动都做一次轻量弹跳，让「价格真的在跳」这件事肉眼可见。
+    function paintLivePrice(price, isUsdt, changePct) {
+      const el = $('livePrice');
+      if (!el) return;
+      if (!price) { el.textContent = ''; _lastPaintedPrice = null; return; }
+      const txt = ` · ${fmtPrice(price, isUsdt)}`;
+      if (el.textContent !== txt) {
+        el.textContent = txt;
+        if (_lastPaintedPrice !== null && price !== _lastPaintedPrice) {
+          el.classList.remove('tick-pop');
+          void el.offsetWidth;
+          el.classList.add('tick-pop');
+        }
+        _lastPaintedPrice = price;
+      }
+      if (typeof changePct === 'number' && !Number.isNaN(changePct)) {
+        el.style.color = changePct >= 0 ? 'var(--up)' : 'var(--down)';
+      }
+    }
+
+    function renderLiveBanner() {
       const ls = state.liveSession || {}, isUsdt = state.assetProfile.currency === 'USDT';
       $('liveDot').classList.toggle('live', Boolean(ls.is_trading));
-      const cleanTxt = String(ls.label_zh || '美东时间').replace(/[🟢⚪⏸️]/g, '').trim();
-      const lp = ls.last_price ? ` · ${fmtPrice(ls.last_price, isUsdt)}` : '';
-      $('liveSessionText').textContent = `${cleanTxt}${lp}${state.isOfflineFallback ? ' · 离线样例' : ''}`;
+      const etStr = new Intl.DateTimeFormat('zh-CN', { timeZone: 'America/New_York', hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' }).format(new Date());
+      const head = String(ls.label_zh || `美东 ${etStr}`).replace(/[🟢⚪⏸️]/g, '').trim();
+      $('liveSessionText').textContent = `${head}${state.isOfflineFallback ? ' · 离线样例' : ''}`;
+      paintLivePrice(ls.last_price, isUsdt, Number(ls.change_pct));
     }
 
     setInterval(() => {
-      if (document.visibilityState !== 'visible' || !state.symbol || state.symbol.startsWith('OKX:')) return;
-      const etStr = new Intl.DateTimeFormat('zh-CN', { timeZone: 'America/New_York', hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' }).format(new Date());
-      const ls = state.liveSession || {}, prefix = ls.is_trading ? '交易中' : '休市中';
-      const lp = ls.last_price ? ` · ${fmtPrice(ls.last_price, false)}` : '';
-      $('liveSessionText').textContent = `${prefix} · 美东 ${etStr}${lp}${state.isOfflineFallback ? ' · 离线样例' : ''}`;
+      if (document.visibilityState !== 'visible' || !state.symbol) return;
+      renderLiveBanner();
     }, 1000);
 
     setInterval(async () => {
@@ -819,7 +838,7 @@
         const qMap = (await r.json()).quotes || {};
         if (qMap[state.symbol]?.live_session) {
           state.liveSession = { ...state.liveSession, ...qMap[state.symbol].live_session };
-          updateLiveSessionBanner();
+          renderLiveBanner();
           if (state.layoutMode === '1x1') requestBaseRender();
         }
         if (state.layoutMode !== '1x1') {
@@ -833,7 +852,7 @@
           requestGridRender();
         }
       } catch (_) {}
-    }, 5000);
+    }, 2000);
 
     // ================= 3. 100x 双层解耦高性能画布 + GPU 呼吸光点 + 均线系统 =================
     function requestBaseRender() {

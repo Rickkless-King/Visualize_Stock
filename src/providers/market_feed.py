@@ -31,8 +31,8 @@ _DAILY_CACHE: dict[str, tuple[float, list[dict[str, Any]], str, bool]] = {}
 _LIVE_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 
 DAILY_TTL_SECONDS = 300.0
-LIVE_TTL_SECONDS = 4.0
-LIVE_SWR_SECONDS = 45.0
+LIVE_TTL_SECONDS = 2.0
+LIVE_SWR_SECONDS = 6.0
 
 
 def _get_inflight_lock(key: str) -> threading.Lock:

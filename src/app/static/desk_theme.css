@@ -192,18 +192,36 @@ button, select, input, textarea { font-family: inherit; font-size: 12px; color: 
 .pulse-ring {
   position: absolute; width: 18px; height: 18px; margin: -9px 0 0 -9px;
   border-radius: 50%; background: currentColor;
-  animation: liveFastPulse 0.85s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+  /* 一次完整呼吸 4.5 秒（约 13 次/分），对齐静息呼吸节奏，不再是高频闪烁 */
+  animation: liveBreathe 4.5s cubic-bezier(0.37, 0, 0.63, 1) infinite;
   will-change: transform, opacity;
 }
 .pulse-core {
   position: absolute; width: 8px; height: 8px; margin: -4px 0 0 -4px;
   border-radius: 50%; background: currentColor; border: 1.5px solid #ffffff;
   box-shadow: 0 0 8px currentColor;
+  animation: coreBreathe 4.5s ease-in-out infinite;
+  will-change: transform;
 }
-@keyframes liveFastPulse {
-  0%   { transform: scale(0.45); opacity: 0.92; }
-  70%  { transform: scale(1.95); opacity: 0.08; }
-  100% { transform: scale(2.2);  opacity: 0; }
+@keyframes liveBreathe {
+  0%, 100% { transform: scale(0.72); opacity: 0.30; }
+  50%      { transform: scale(1.62); opacity: 0.05; }
+}
+@keyframes coreBreathe {
+  0%, 100% { transform: scale(1); }
+  50%      { transform: scale(0.90); }
+}
+
+/* 现价每次跳动做一次弹跳，让更新可被肉眼捕捉 */
+#livePrice {
+  display: inline-block; font-variant-numeric: tabular-nums;
+  font-weight: 600; transform-origin: left center;
+}
+#livePrice.tick-pop { animation: priceTickPop 0.52s cubic-bezier(0.22, 1, 0.36, 1); }
+@keyframes priceTickPop {
+  0%   { transform: scale(1.20); }
+  55%  { transform: scale(0.98); }
+  100% { transform: scale(1); }
 }
 
 .ohlc-hud {
