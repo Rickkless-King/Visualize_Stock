@@ -1229,23 +1229,6 @@
         ctx.fillText(v.toFixed(2), padL + plotW + 8, y);
       }
 
-      // 实时价标签：分时和 1D 用同一套排版，否则切到分时右侧只剩刻度、看不到现价。
-      const liveTagPx = livePx > 0 ? livePx : Number(pts[pts.length - 1].price);
-      if (liveTagPx > 0) {
-        const ty = Math.max(padT + 8, Math.min(padT + plotH - 8, yOf(liveTagPx)));
-        const tagTxt = liveTagPx.toFixed(2);
-        ctx.save();
-        ctx.font = 'bold 10.5px ui-monospace, Menlo, Consolas, monospace';
-        ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
-        const padX = 6;
-        const tagW = Math.max(46, Math.min(padR - 4, Math.ceil(ctx.measureText(tagTxt).width) + padX * 2));
-        const tagX = W - tagW - 2;
-        ctx.fillStyle = (prev > 0 && liveTagPx < prev) ? tc.down : tc.up;
-        ctx.beginPath(); ctx.roundRect(tagX, ty - 9, tagW, 18, 3); ctx.fill();
-        ctx.fillStyle = '#ffffff';
-        ctx.fillText(tagTxt, tagX + padX, ty + 0.5, tagW - padX * 2);
-        ctx.restore();
-      }
 
       // 昨收基准线
       if (prev > 0) {
@@ -1309,13 +1292,32 @@
       }
       ctx.restore();
 
-      // 现价点
+      // 现价点 + 端点价格气泡
+      // 为什么把价格放在端点旁边：原来数字贴在右侧坐标轴，用户要先把视线移到右边再对回来，
+      // 才知道"现在多少钱"。价格就该长在跳动的那一点上。
       if (livePx > 0) {
         const x = lastX, y = yOf(livePx);
         ctx.save();
         ctx.fillStyle = col; ctx.beginPath(); ctx.arc(x, y, 3.2, 0, Math.PI * 2); ctx.fill();
         ctx.strokeStyle = col; ctx.setLineDash([3, 3]); ctx.globalAlpha = 0.5;
         ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(padL + plotW, y); ctx.stroke();
+        ctx.restore();
+
+        const tagTxt = livePx.toFixed(2);
+        ctx.save();
+        ctx.font = 'bold 11px ui-monospace, Menlo, Consolas, monospace';
+        ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+        const padX = 7;
+        const tagW = Math.ceil(ctx.measureText(tagTxt).width) + padX * 2;
+        const tagH = 20;
+        // 默认放端点左侧（右侧是坐标轴），左边放不下就翻到右侧，再夹进绘图区
+        let tagX = x - tagW - 12;
+        if (tagX < padL + 2) tagX = Math.min(x + 12, padL + plotW - tagW - 2);
+        const tagY = Math.max(padT + tagH / 2, Math.min(padT + plotH - tagH / 2, y));
+        ctx.fillStyle = col;
+        ctx.beginPath(); ctx.roundRect(tagX, tagY - tagH / 2, tagW, tagH, 5); ctx.fill();
+        ctx.fillStyle = '#ffffff';
+        ctx.fillText(tagTxt, tagX + padX, tagY + 0.5);
         ctx.restore();
       }
 
@@ -1330,12 +1332,8 @@
         ctx.fillText(lbl, x, padT + plotH + 8);
       });
 
-      // 左上角说明
-      ctx.textAlign = 'left'; ctx.textBaseline = 'top';
-      ctx.font = '11.5px -apple-system, "Microsoft YaHei", sans-serif';
-      ctx.fillStyle = tc.muted || '#8b95a5';
-      const sess = ({ 'regular': '常规盘中', 'pre_market': '盘前', 'after_hours': '盘后', 'night': '夜盘' })[d.session_now] || '';
-      ctx.fillText(`${shortSym(state.symbol)} 分时${sess ? ' · ' + sess : ''} · 5 分钟粒度`, padL + 2, padT - 26);
+      // 说明文字已交给 DOM 标题（#ohlcHud）承担：画布里再画一遍会和标题重叠，
+      // 之前用户看到标题右边多出半个"度"字就是这么来的。
 
       const cc = $('crosshairCanvas');
       if (cc) { const cctx = cc.getContext('2d'); cctx.clearRect(0, 0, cc.width, cc.height); }
