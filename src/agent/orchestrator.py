@@ -59,6 +59,9 @@ CORE_AGENT2_GUARDRAILS = """你是 Visualize_Stock 右侧的投研结构协同�
 3. 【严禁荐股喊单】：不给买卖指令，末尾固定附『### 什么会改变这个判断？』给出可证伪条件。"""
 
 
+FALLBACK_REPLY = "已完成多轮工具调度与工作台同步，请查看当前画布结构。"
+
+
 def is_structure_replay_intent(user_query: str) -> bool:
     """判断用户提问是否触发 Agent 2.0『边说边画价格行为结构复盘』技能."""
     # 为什么这么写：先用零延迟关键词分流日常追问与结构画图请求，避免普通问答误挂载画图剧本与工具链。
@@ -218,7 +221,7 @@ def run_react_tool_loop(
         if m.get("role") == "assistant" and m.get("content"):
             last_content = str(m["content"])
             break
-    return last_content or "已完成多轮工具调度与工作台同步，请查看当前画布结构。"
+    return last_content or FALLBACK_REPLY
 
 
 def call_openai_compatible_with_tools(
@@ -513,6 +516,10 @@ def stream_price_action_replay(
             if prim and prim not in emitted_actions:
                 emitted_actions.append(prim)
 
+    # 为什么清空：兜底文案不是分析结论。若模型没给出正文，就让下面基于真实卡尺
+    # 生成的三段分步讲解当正文，而不是让用户看到一句「请查看当前画布结构」。
+    if not final_text or final_text.strip() == FALLBACK_REPLY:
+        final_text = ""
     replay_steps, assembled_md = build_structured_replay_steps(caliper, drawings, final_text)
 
     # 自动保存时间胶囊快照 (CanvasSnapshot) 存入本地 SQLite
@@ -534,7 +541,8 @@ def stream_price_action_replay(
             "model": model_name,
             "skill_mounted": skill_tag,
             "react_rounds": max((s["round"] for s in trace_steps), default=1),
-            "tool_calls_executed": [s["tool"] for s in trace_steps],
+            "tool_calls_executed": [s["tool"] for s in trace_steps if s.get("tool") != "__reasoning__"],
+            "reasoning": "".join(str(s.get("text") or "") for s in trace_steps if s.get("tool") == "__reasoning__")[:6000],
             "snapshot_id": snapshot["snapshot_id"],
             "as_of_bar_time": snapshot["as_of_bar_time"],
         },
@@ -899,6 +907,16 @@ def stream_desk_copilot(
             trace_steps=trace_steps,
             emitted_actions=emitted_actions,
             max_rounds=5,
+        )
+
+    # 桌面路径同理：兜底文案不直接给用户看，换成「做了什么」的可核查说明。
+    if not final_text or final_text.strip() == FALLBACK_REPLY:
+        done_tools = [s.get("tool") for s in trace_steps if s.get("tool") != "__reasoning__"]
+        final_text = (
+            f"已按当前画布完成 {len(done_tools)} 步操作（{'、'.join(done_tools)}）。"
+            "如果要我解读结论，直接问「这段走势怎么判断」即可。"
+            if done_tools
+            else FALLBACK_REPLY
         )
 
     snapshot_id = ""
