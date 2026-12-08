@@ -21,70 +21,92 @@ DEFAULT_ENV_PATH = PROJECT_ROOT / ".env"
 DEFAULT_VAULT_DB = PROJECT_ROOT / "data" / "market_bars.sqlite3"
 
 PROVIDER_PRESETS: dict[str, dict[str, str]] = {
+    # ---------- 内置免费：打开网站就能用，不需要自己配 Key ----------
     "openrouter_nemotron_ultra_free": {
-        "label": "OpenRouter · Nemotron 3 Ultra 550B (免费榜#1 · 金融#22 旗舰推理)",
+        "label": "Nemotron 3 Ultra 550B（文本）",
+        "group": "builtin",
         "base_url": "https://openrouter.ai/api/v1",
         "model": "nvidia/nemotron-3-ultra-550b-a55b:free",
     },
     "openrouter_nemotron_vl_free": {
-        "label": "OpenRouter · Nemotron 3.5 Super VL 120B (免费榜#3 · 文本/图像/视频多模态)",
+        "label": "Nemotron 3.5 Super VL 120B（文本 / 图像 / 视频）",
+        "group": "builtin",
         "base_url": "https://openrouter.ai/api/v1",
         "model": "nvidia/nemotron-3.5-super-vl:free",
     },
     "openrouter_nemotron_free": {
-        "label": "OpenRouter · Nemotron 3.5 Lightning 30B (免费榜#6 · 极速纯文本门卫)",
+        "label": "Nemotron 3.5 Lightning 30B（文本 · 极速）",
+        "group": "builtin",
         "base_url": "https://openrouter.ai/api/v1",
         "model": "nvidia/nemotron-3.5-lightning:free",
     },
     "openrouter_nemotron_omni_free": {
-        "label": "OpenRouter · Nemotron 3 Nano Omni 30B (免费榜#7 · 图/视/音频全模态)",
+        "label": "Nemotron 3 Nano Omni 30B（文本 / 图像 / 音频）",
+        "group": "builtin",
         "base_url": "https://openrouter.ai/api/v1",
         "model": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
     },
     "openrouter_ernie_flash_free": {
-        "label": "OpenRouter · ERNIE 5.5 Flash (免费榜#2 · >200 tok/s 极速)",
+        "label": "ERNIE 5.5 Flash（文本 · 极速）",
+        "group": "builtin",
         "base_url": "https://openrouter.ai/api/v1",
         "model": "baidu/ernie-5.5-flash-preview:free",
     },
     "openrouter_particle1_free": {
-        "label": "OpenRouter · Particle-1 (免费榜#4 · 文本+图像高效Agent)",
+        "label": "Particle-1（文本 / 图像）",
+        "group": "builtin",
         "base_url": "https://openrouter.ai/api/v1",
         "model": "particle-ai/particle-1:free",
     },
-    "openrouter_deepseek_v4": {
-        "label": "OpenRouter · DeepSeek V4 Flash (极速高性价比)",
-        "base_url": "https://openrouter.ai/api/v1",
-        "model": "deepseek/deepseek-v4-flash",
-    },
-    "openrouter_glm53_flash": {
-        "label": "OpenRouter · 智谱 GLM 5.3 FlashX",
-        "base_url": "https://openrouter.ai/api/v1",
-        "model": "z-ai/glm-5.3-flashx",
-    },
-    "openrouter_gemini_flash": {
-        "label": "OpenRouter · Google Gemini Flash Latest",
-        "base_url": "https://openrouter.ai/api/v1",
-        "model": "google/gemini-flash-latest",
-    },
-    "google_ai_studio": {
-        "label": "Google AI Studio 直连 (享 Google AI Pro 每月$10赠金)",
-        "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
-        "model": "gemini-2.5-flash",
-    },
+
+    # ---------- 自带 API Key 直连（用户自己的账号）----------
     "deepseek": {
-        "label": "DeepSeek 官方直连",
+        "label": "DeepSeek",
+        "group": "byok",
         "base_url": "https://api.deepseek.com",
         "model": "deepseek-chat",
     },
     "zhipu_glm": {
-        "label": "智谱 BigModel 官方直连",
+        "label": "智谱 GLM",
+        "group": "byok",
         "base_url": "https://open.bigmodel.cn/api/paas/v4",
         "model": "glm-4-flash",
     },
+    "kimi": {
+        "label": "Kimi（Moonshot）",
+        "group": "byok",
+        "base_url": "https://api.moonshot.cn/v1",
+        "model": "moonshot-v1-8k",
+    },
+    "minimax": {
+        "label": "MiniMax",
+        "group": "byok",
+        "base_url": "https://api.minimax.chat/v1",
+        "model": "abab6.5s-chat",
+    },
     "qwen": {
-        "label": "通义千问 Qwen (阿里云百炼兼容)",
+        "label": "通义千问 Qwen",
+        "group": "byok",
         "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
         "model": "qwen-plus",
+    },
+    "openai": {
+        "label": "OpenAI",
+        "group": "byok",
+        "base_url": "https://api.openai.com/v1",
+        "model": "gpt-4o-mini",
+    },
+    "anthropic": {
+        "label": "Anthropic Claude",
+        "group": "byok",
+        "base_url": "https://api.anthropic.com/v1",
+        "model": "claude-sonnet-4-5",
+    },
+    "google_ai_studio": {
+        "label": "Google Gemini",
+        "group": "byok",
+        "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+        "model": "gemini-2.5-flash",
     },
 }
 

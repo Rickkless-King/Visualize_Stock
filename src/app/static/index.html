@@ -202,7 +202,7 @@
         <b style="font-size:13.5px;">模型连接中心 (本地密钥隔离)</b>
         <button type="button" class="btn btn-sm" id="btnCloseVault"></button>
       </div>
-      <div style="font-size:11.5px;color:var(--text-secondary);line-height:1.5;">密钥仅保存在本地受保护的 <code>.env / SQLite</code> 中，公网演示模式下服务端保险箱自动锁定。</div>
+      <div style="font-size:11.5px;color:var(--text-secondary);line-height:1.5;">「内置免费」打开网站即可使用，无需配置；「自带 API Key」填你自己的密钥即可直连。密钥仅保存在本地 <code>.env / SQLite</code> 中，公网演示模式下服务端保险箱自动锁定。</div>
       <div class="field"><label>模型路由预设</label><select id="cfgProvider"></select></div>
       <div class="field"><label>API Base URL</label><input id="cfgBaseUrl" type="text" /></div>
       <div class="field"><label>模型名称 (Model)</label><input id="cfgModel" type="text" /></div>
@@ -2485,8 +2485,20 @@
     async function openVaultModal() {
       const r = await fetch('/api/llm/config'); if (!r.ok) return;
       const d = await r.json(); presetsCache = d.presets || {};
-      const sel = $('cfgProvider'); sel.innerHTML = Object.entries(presetsCache).map(([k, v]) => `<option value="${k}">${escapeHtml(v.label)}</option>`).join('');
-      const c = d.config || {}; sel.value = c.provider || 'deepseek'; $('cfgBaseUrl').value = c.base_url || ''; $('cfgModel').value = c.model || '';
+      const sel = $('cfgProvider');
+      // 分两组显示：内置免费（打开即用）与自带 Key 直连。
+      // 为什么：混在一个长列表里，用户分不清「哪些不用配 Key 就能用」。
+      const presetGroups = [['builtin', '内置免费 · 打开即用'], ['byok', '自带 API Key 直连']];
+      sel.innerHTML = presetGroups.map(([gk, glabel]) => {
+        const items = Object.entries(presetsCache).filter(([, v]) => (v.group || 'byok') === gk);
+        if (!items.length) return '';
+        const opts = items.map(([k, v]) => `<option value="${k}">${escapeHtml(v.label)}</option>`).join('');
+        return `<optgroup label="${glabel}">${opts}</optgroup>`;
+      }).join('');
+      const c = d.config || {}; sel.value = c.provider || 'deepseek';
+      // 若历史配置里存的是已下架的预设（例如付费 OpenRouter 条目），回退到第一个可选，避免下拉框空白。
+      if (!sel.value && sel.options.length) sel.selectedIndex = 0;
+      $('cfgBaseUrl').value = c.base_url || ''; $('cfgModel').value = c.model || '';
       $('cfgApiKey').value = ''; $('maskedHint').textContent = c.has_key ? `已配置 (${c.masked_key})` : '未配置（本地规则预览）';
       $('vaultModal').classList.add('open');
     }
