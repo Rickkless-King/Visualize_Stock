@@ -96,3 +96,27 @@ def test_no_bucket_means_noop(tmp_path, monkeypatch):
     db = tmp_path / "tick.sqlite3"
     assert ts.record_prices({"NVDA": 1.0}, db_path=db) == 1
     assert ts.load_series("US:NVDA", since=0, db_path=db)
+
+def test_hydrate_fills_older_points_even_when_local_has_newer(tmp_path, monkeypatch):
+    """容器重启后 QuoteHub 立刻写入最新点，本地库非空；此时仍必须补回重启前的历史点。"""
+    fake = _FakeBucket()
+    monkeypatch.setenv("MARKET_BUCKET", "fake-bucket")
+    monkeypatch.setattr(ts, "_gcs_bucket", lambda: fake)
+    monkeypatch.setattr(ts, "GCS_FLUSH_INTERVAL", 0.0)
+    _reset_gcs_state()
+
+    now = int(time.time())
+    old = now - 600
+    before = tmp_path / "before_restart.sqlite3"
+    ts.record_prices({"AAPL": 200.0}, db_path=before, now=old)
+    assert _wait_upload(fake)
+
+    # 新容器：全新库，且已经写入了更新的点
+    after = tmp_path / "after_restart.sqlite3"
+    ts.record_prices({"AAPL": 201.0}, db_path=after, now=now)
+    _reset_gcs_state()
+
+    series = ts.load_series("US:AAPL", since=now - 3600, db_path=after)
+    prices = {round(p["price"], 2) for p in series}
+    assert 201.0 in prices, "本地新点应保留"
+    assert 200.0 in prices, "重启前的历史点应被补回"

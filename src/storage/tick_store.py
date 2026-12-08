@@ -151,7 +151,8 @@ def _hydrate_from_gcs_if_needed(symbol: str, since: int, db_path: Path) -> int:
     if bkt is None:
         return 0
     now_ts = int(time.time())
-    start = max(int(since), now_ts - 7 * 24 * 3600)
+    # 只补最近 24 小时：足够覆盖「关站一夜」的场景，又不会首次调用就拉几十个分片。
+    start = max(int(since), now_ts - 24 * 3600)
     shards = {
         _shard_of(t) for t in range(start - start % 3600, now_ts + 3600, 3600)
     }
@@ -231,13 +232,11 @@ def load_series(
 
     try:
         _ensure(path)
-        series = _query()
-        if series:
-            return series
-        # 本地没有（多半是刚重启的容器）：从云端分片补一次，再查。
-        if _hydrate_from_gcs_if_needed(clean, since, path) > 0:
-            return _query()
-        return series
+        # 为什么无条件尝试补：容器一启动 QuoteHub 就开始记录，本地库立刻就有几条最新点，
+        # 如果按「本地为空才补」判断，重启前那十几个小时的数据永远补不回来（实测踩过）。
+        # 这里按「分片」去重：同一个小时分片整个进程只下载一次，代价可忽略。
+        _hydrate_from_gcs_if_needed(clean, since, path)
+        return _query()
     except Exception:
         return []
 
