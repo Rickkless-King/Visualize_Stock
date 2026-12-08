@@ -96,12 +96,6 @@ PROVIDER_PRESETS: dict[str, dict[str, str]] = {
         "base_url": "https://api.openai.com/v1",
         "model": "gpt-4o-mini",
     },
-    "anthropic": {
-        "label": "Anthropic Claude",
-        "group": "byok",
-        "base_url": "https://api.anthropic.com/v1",
-        "model": "claude-sonnet-4-5",
-    },
     "google_ai_studio": {
         "label": "Google Gemini",
         "group": "byok",
