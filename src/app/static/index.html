@@ -1166,16 +1166,56 @@
       }
 
       const col = (livePx > 0 && prev > 0) ? (livePx >= prev ? tc.up : tc.down) : tc.accent;
-      // 散点：分时只画「确实采到的价格点」，不连线、也不填面积。
-      // 为什么：我们没有逐笔数据，两点之间本来就没有成交记录；连起来等于替市场
-      // 编造一段不存在的走势（用户会误读成一路暴跌）。散点只呈现真实采样。
       const lastX = xOf(intradayHourOf(pts[pts.length - 1].ts));
+      const realPts = pts.filter(q => !q.live);
+      // 分两段表达，而不是一刀切：
+      // 有连续成交的区间（相邻点间隔 <= 6 分钟）照常连折线 —— 这段数据是完整的；
+      // 断档区间（比如夜盘只采到零散几个点）不连线，把孤立点画成小圆点。
+      // 为什么：连线会替市场编造一段不存在的走势，但把有数据的部分也打散，
+      // 就看不出趋势了。用户要的是「缺数据的地方诚实，有数据的地方清楚」。
+      const MAX_GAP = 360;
+      let hasGap = false;
+      for (let i = 1; i < realPts.length; i += 1) {
+        if (realPts[i].ts - realPts[i - 1].ts > MAX_GAP) { hasGap = true; break; }
+      }
+
+      // 面积只在整段连续时才填，断档时填面积同样会暗示不存在的走势。
+      if (!hasGap && realPts.length > 1) {
+        ctx.save();
+        ctx.beginPath();
+        realPts.forEach((q, i) => {
+          const x = xOf(intradayHourOf(q.ts)), y = yOf(q.price);
+          i ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+        });
+        const firstX = xOf(intradayHourOf(realPts[0].ts));
+        ctx.lineTo(lastX, padT + plotH); ctx.lineTo(firstX, padT + plotH); ctx.closePath();
+        const grad = ctx.createLinearGradient(0, padT, 0, padT + plotH);
+        const rgb = col === tc.up ? '239,68,68' : (col === tc.down ? '16,185,129' : '37,99,235');
+        grad.addColorStop(0, `rgba(${rgb},0.20)`); grad.addColorStop(1, `rgba(${rgb},0)`);
+        ctx.fillStyle = grad; ctx.fill();
+        ctx.restore();
+      }
+
+      // 连续区间逐段连线（每段独立 moveTo，断档自然断开，不会跨空档斜连）
       ctx.save();
+      ctx.strokeStyle = col; ctx.lineWidth = 1.8; ctx.lineJoin = 'round';
+      ctx.beginPath();
+      for (let i = 1; i < realPts.length; i += 1) {
+        if (realPts[i].ts - realPts[i - 1].ts > MAX_GAP) continue;
+        ctx.moveTo(xOf(intradayHourOf(realPts[i - 1].ts)), yOf(realPts[i - 1].price));
+        ctx.lineTo(xOf(intradayHourOf(realPts[i].ts)), yOf(realPts[i].price));
+      }
+      ctx.stroke();
+      // 孤立点（前后都断档）画小圆点，表示「这里只零星采到这几个价」
       ctx.fillStyle = col;
-      for (const q of pts) {
-        if (q.live) continue;
-        const x = xOf(intradayHourOf(q.ts)), y = yOf(q.price);
-        ctx.beginPath(); ctx.arc(x, y, 1.7, 0, Math.PI * 2); ctx.fill();
+      for (let i = 0; i < realPts.length; i += 1) {
+        const prevGap = i > 0 ? realPts[i].ts - realPts[i - 1].ts : Infinity;
+        const nextGap = i < realPts.length - 1 ? realPts[i + 1].ts - realPts[i].ts : Infinity;
+        if (prevGap > MAX_GAP && nextGap > MAX_GAP) {
+          ctx.beginPath();
+          ctx.arc(xOf(intradayHourOf(realPts[i].ts)), yOf(realPts[i].price), 2.2, 0, Math.PI * 2);
+          ctx.fill();
+        }
       }
       ctx.restore();
 
