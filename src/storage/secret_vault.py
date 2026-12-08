@@ -22,6 +22,12 @@ DEFAULT_VAULT_DB = PROJECT_ROOT / "data" / "market_bars.sqlite3"
 
 PROVIDER_PRESETS: dict[str, dict[str, str]] = {
     # ---------- 内置免费：打开网站就能用，不需要自己配 Key ----------
+    "openrouter_deepseek_flash": {
+        "label": "DeepSeek V4.1 Flash（文本 · 思考链）",
+        "group": "builtin",
+        "base_url": "https://openrouter.ai/api/v1",
+        "model": "deepseek/deepseek-v4.1-flash",
+    },
     "openrouter_nemotron_ultra_free": {
         "label": "Nemotron 3 Ultra 550B（文本）",
         "group": "builtin",

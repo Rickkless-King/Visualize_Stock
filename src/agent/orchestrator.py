@@ -141,6 +141,13 @@ def run_react_tool_loop(
         if not isinstance(assistant_msg, dict):
             return str(assistant_msg or "")
 
+        # 把本轮思考链记进轨迹（用伪工具名隔离，统计工具调用时会被过滤掉），
+        # 这样「过程」面板能显示模型每一轮在想什么。
+        if assistant_msg.get("reasoning_content"):
+            trace_steps.append(
+                {"round": round_idx, "tool": "__reasoning__", "ok": True, "text": str(assistant_msg["reasoning_content"])}
+            )
+
         tool_calls = assistant_msg.get("tool_calls") or []
         if not tool_calls:
             return str(assistant_msg.get("content") or "")
@@ -195,6 +202,17 @@ def run_react_tool_loop(
                 }
             )
 
+    # 为什么补这一轮：模型有时把 5 轮全用来调工具、始终没给文字结论，
+    # 旧逻辑会直接返回一句固定兜底话，导致切走标签再切回来只剩「已完成多轮工具调度…」，
+    # 真正的分析全丢了。这里禁用工具再问一次，逼它把结论说清楚。
+    try:
+        summary_msg = llm_caller(messages, [])
+        summary_txt = str((summary_msg or {}).get("content") or "").strip()
+        if summary_txt:
+            return summary_txt
+    except Exception:
+        pass
+
     last_content = ""
     for m in reversed(messages):
         if m.get("role") == "assistant" and m.get("content"):
@@ -222,10 +240,13 @@ def call_openai_compatible_with_tools(
     payload: dict[str, Any] = {
         "model": model,
         "messages": messages,
-        "tools": tools_schema,
-        "tool_choice": "auto",
         "temperature": 0.2,
     }
+    # 为什么这样写：总结轮会以 tools=[] 调用，若仍下发空数组，部分厂商会直接 400；
+    # 同时保留 tool_choice 只在真有工具时才设置。
+    if tools_schema:
+        payload["tools"] = tools_schema
+        payload["tool_choice"] = "auto"
     with httpx.Client(transport=transport, timeout=45.0) as client:
         resp = client.post(endpoint, headers=headers, json=payload)
         if resp.status_code >= 400:
@@ -242,6 +263,12 @@ def call_openai_compatible_with_tools(
     }
     if msg.get("tool_calls"):
         out["tool_calls"] = msg["tool_calls"]
+    # 透传厂商返回的思考链（DeepSeek 的 reasoning_content / 部分模型的 reasoning）。
+    # 前端会把它折叠展示成「过程」，不影响正文。
+    if msg.get("reasoning_content"):
+        out["reasoning_content"] = msg["reasoning_content"]
+    if msg.get("reasoning"):
+        out["reasoning_content"] = msg["reasoning"]
     return out
 
 
@@ -899,7 +926,13 @@ def stream_desk_copilot(
             "bridged_sheets": bridged_sheets,
             "attachment_count": len(valid_atts),
             "react_rounds": max((s["round"] for s in trace_steps), default=0),
-            "tool_calls_executed": [s["tool"] for s in trace_steps],
+            "tool_calls_executed": [s["tool"] for s in trace_steps if s.get("tool") != "__reasoning__"],
+            "reasoning": "".join(str(s.get("text") or "") for s in trace_steps if s.get("tool") == "__reasoning__")[:6000],
+            "steps": [
+                {"round": s.get("round"), "tool": s.get("tool"), "ok": s.get("ok")}
+                for s in trace_steps
+                if s.get("tool") != "__reasoning__"
+            ],
             "snapshot_id": snapshot_id,
             "packet_bars": len(bars),
             "deltas_consumed": len(action_deltas or []),

@@ -350,6 +350,17 @@ table.audit-tbl th { color: var(--text-muted); font-weight: 600; }
 .msg.ai { align-self: stretch; }
 .msg-meta { font-size: 10.5px; color: var(--text-muted); margin-bottom: 4px; display: flex; justify-content: space-between; gap: 6px; }
 .msg h3 { font-size: 12.5px; color: var(--accent-text); margin: 8px 0 4px; }
+/* 过程面板：默认折叠，展开才看思考链与工具调用，不抢正文注意力 */
+.msg-process { margin-top: 8px; border-top: 1px dashed var(--border-subtle); padding-top: 6px; }
+.msg-process summary { cursor: pointer; font-size: 11px; color: var(--text-muted); list-style: none; }
+.msg-process summary::-webkit-details-marker { display: none; }
+.msg-process summary::before { content: '▸ '; }
+.msg-process[open] summary::before { content: '▾ '; }
+.msg-process-body { margin-top: 6px; display: flex; flex-direction: column; gap: 8px; }
+.msg-process-label { font-size: 10.5px; color: var(--text-muted); margin-bottom: 3px; }
+.msg-process-line { font-size: 11.5px; color: var(--text-secondary); line-height: 1.6; }
+.msg-process-reason { font-size: 11.5px; color: var(--text-secondary); line-height: 1.65; white-space: pre-wrap; max-height: 240px; overflow: auto; }
+
 .msg code { font-family: ui-monospace, Consolas, monospace; font-size: 11.5px; background: var(--bg-ground); padding: 1px 4px; border-radius: 4px; }
 .chat-url-link {
   display: inline-flex; align-items: center; gap: 4px; padding: 1px 6px; margin: 0 1px; border-radius: 4px;

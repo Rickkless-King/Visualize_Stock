@@ -1501,10 +1501,20 @@
       const lsNow = state.liveSession || {};
       if (!isCompare && lsNow.is_trading && lsNow.last_price > 0) {
         const ly = Math.max(padT + 8, Math.min(padT + priceH - 8, yOf(lsNow.last_price)));
+        const tagTxt = fmtPrice(lsNow.last_price, isUsdt);
+        ctx.save();
+        ctx.font = 'bold 10.5px ui-monospace, Consolas, monospace';
+        // 为什么这样改：原来没重置文字对齐方式，数字被按「居中」画在左边界上，
+        // 一半落到色块外，看着像被裁掉。这里显式左对齐，并按实测宽度给色块留足内边距。
+        ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+        const padX = 6;
+        const tagW = Math.max(46, Math.min(padR - 4, Math.ceil(ctx.measureText(tagTxt).width) + padX * 2));
+        const tagX = W - tagW - 2;
         ctx.fillStyle = lsNow.last_price >= (bars[bars.length - 1]?.close || 0) ? tc.up : tc.down;
-        ctx.beginPath(); ctx.roundRect(W - padR + 2, ly - 9, padR - 6, 18, 3); ctx.fill();
-        ctx.fillStyle = '#ffffff'; ctx.font = 'bold 10.5px ui-monospace, Consolas, monospace';
-        ctx.fillText(fmtPrice(lsNow.last_price, isUsdt), W - padR + 6, ly + 3.5);
+        ctx.beginPath(); ctx.roundRect(tagX, ly - 9, tagW, 18, 3); ctx.fill();
+        ctx.fillStyle = '#ffffff';
+        ctx.fillText(tagTxt, tagX + padX, ly + 0.5, tagW - padX * 2);
+        ctx.restore();
       }
 
       // 底部 X 轴真实时间刻度（历史交易日 + 未来真实日历日期 YY-MM-DD）
@@ -1942,6 +1952,8 @@
       const body = document.createElement('div');
       div.appendChild(body);
       div._metaEl = meta; div._bodyEl = body;
+      // 历史消息的「过程」存在 anchor 里，读出来才能切回标签页后继续展开看。
+      if (!msg.process && msg.anchor && msg.anchor.process) msg.process = msg.anchor.process;
       updateMsgBubbleContent(div, msg);
       return div;
     }
@@ -1967,6 +1979,36 @@
       } else {
         body.innerHTML = formatMessageHtml(msg.content || '');
       }
+      if (msg.process && msg.role !== 'user') body.appendChild(buildProcessPanel(msg.process));
+    }
+
+    // 过程面板：模型、轮次、工具调用、思考链。默认折叠，点开才看，不打扰正文。
+    function buildProcessPanel(p) {
+      const wrap = document.createElement('details');
+      wrap.className = 'msg-process';
+      const tools = (p.tools || []).filter(Boolean);
+      const sum = document.createElement('summary');
+      sum.textContent = `过程 · ${p.model || '未知模型'}${p.rounds ? ` · ${p.rounds} 轮` : ''}${tools.length ? ` · ${tools.length} 次工具` : ''}`;
+      wrap.appendChild(sum);
+      const inner = document.createElement('div');
+      inner.className = 'msg-process-body';
+      if (tools.length) {
+        const list = document.createElement('div');
+        list.innerHTML = '<div class="msg-process-label">工具调用</div>' +
+          tools.map((t, i) => `<div class="msg-process-line">${i + 1}. ${escapeHtml(String(t))}</div>`).join('');
+        inner.appendChild(list);
+      }
+      if (p.reasoning) {
+        const r = document.createElement('div');
+        r.innerHTML = '<div class="msg-process-label">思考链</div>' +
+          `<div class="msg-process-reason">${escapeHtml(p.reasoning)}</div>`;
+        inner.appendChild(r);
+      }
+      if (!tools.length && !p.reasoning) {
+        inner.innerHTML = '<div class="msg-process-line">该模型本轮没有返回思考链，也没有调用工具。</div>';
+      }
+      wrap.appendChild(inner);
+      return wrap;
     }
 
     function renderChatStream(showBanner = false) {
@@ -2058,7 +2100,17 @@
           frame.split('\n').forEach(l => { if (l.startsWith('event:')) evName = l.slice(6).trim(); if (l.startsWith('data:')) dataStr += l.slice(5).trim(); });
           if (!dataStr) continue;
           const payload = JSON.parse(dataStr);
-          if (evName === 'trace') { aiMsg.metaText = `${payload.mode || 'desk'} · ${payload.model || ''}${payload.react_rounds ? ` · ${payload.react_rounds}轮工具` : ''}`; markDirty(); }
+          if (evName === 'trace') {
+            aiMsg.metaText = `${payload.mode || 'desk'} · ${payload.model || ''}${payload.react_rounds ? ` · ${payload.react_rounds}轮工具` : ''}`;
+            aiMsg.process = {
+              model: payload.model,
+              mode: payload.mode,
+              rounds: payload.react_rounds,
+              tools: payload.tool_calls_executed || [],
+              reasoning: payload.reasoning || '',
+            };
+            markDirty();
+          }
           else if (evName === 'workspace_action') await applyWorkspaceAction(payload);
           else if (evName === 'canvas_action' && payload.primitive) {
             state.showAiLayer = true;

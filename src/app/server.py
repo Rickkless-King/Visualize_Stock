@@ -1058,6 +1058,16 @@ def create_app(
             for packet in event_iter:
                 if packet["event"] == "canvas_action" and packet["data"].get("primitive"):
                     saved_drawings.append(packet["data"]["primitive"])
+                elif packet["event"] == "trace":
+                    # 把「过程」一并存进消息 anchor：切走标签再切回来时还能展开看，
+                    # 否则重新加载历史只剩一段结论，用户会以为调用过程丢了。
+                    reply_anchor["process"] = {
+                        "model": packet["data"].get("model"),
+                        "mode": packet["data"].get("mode"),
+                        "rounds": packet["data"].get("react_rounds"),
+                        "tools": packet["data"].get("tool_calls_executed") or [],
+                        "reasoning": packet["data"].get("reasoning") or "",
+                    }
                 elif packet["event"] == "replay_plan":
                     reply_anchor["replay_steps"] = packet["data"].get("steps", [])
                     reply_anchor["snapshot_id"] = packet["data"].get("snapshot_id", "")
