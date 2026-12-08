@@ -1686,11 +1686,23 @@
         g.save();
         g.strokeStyle = ln.color; g.lineWidth = 1.6; g.setLineDash(ln.role === 'entry' ? [] : [6, 3]);
         g.beginPath(); g.moveTo(padL, y); g.lineTo(W - padR, y); g.stroke(); g.setLineDash([]);
+        // 为什么这么改：
+        // ① 之前没重置 textAlign，标签文字被按「居中」画在框的左边界上，一半跑到框外；
+        // ② 标签框原本以线为中心（y-10），价格线正好从文字中间穿过，看着很糊。
+        // 现在显式左对齐、按实测宽度定框，并把框抬到线上方（顶部放不下就落到线下方）。
+        g.textAlign = 'left'; g.textBaseline = 'middle';
         g.font = 'bold 10.5px ui-monospace, Consolas, monospace';
-        const tw = g.measureText(ln.label).width + 16, bx = W - padR - tw - 8, by = y - 10;
+        const padX = 7;
+        let label = ln.label;
+        let tw = Math.ceil(g.measureText(label).width) + padX * 2;
+        const maxW = Math.max(60, W - padL - padR - 16);
+        if (tw > maxW) { g.font = 'bold 9.5px ui-monospace, Consolas, monospace'; tw = Math.ceil(g.measureText(label).width) + padX * 2; }
+        if (tw > maxW) { label = fitText(g, label, maxW - padX * 2); tw = Math.ceil(g.measureText(label).width) + padX * 2; }
+        const bx = W - padR - tw - 6;
+        const by = (y - 26 >= padT + 2) ? y - 26 : y + 6;
         g.fillStyle = tc.overlayBg; g.strokeStyle = ln.color; g.lineWidth = 1.2;
         g.beginPath(); g.roundRect(bx, by, tw, 20, 4); g.fill(); g.stroke();
-        g.fillStyle = ln.color; g.fillText(ln.label, bx + 8, by + 13.5);
+        g.fillStyle = ln.color; g.fillText(label, bx + padX, by + 10);
         g.restore();
         state.riskHandleBoxes.push({ role: ln.role, y, x1: padL, x2: W - padR });
       });
