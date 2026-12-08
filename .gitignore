@@ -57,3 +57,7 @@ Thumbs.db
 
 # 一次性调试产物
 /nvda_tmp.json
+
+# 归档与个人资料（本地留存，不入库）
+/personal/
+/docs/archive/
