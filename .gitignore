@@ -50,3 +50,7 @@ data/*
 Thumbs.db
 /Codex制作可浏览网页Markdown.md
 /START_HERE.md
+
+# 本地 AI 会话记忆与私密资料（绝不入库）
+/.workbuddy/
+/_profile_resume.md
