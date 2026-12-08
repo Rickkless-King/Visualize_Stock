@@ -702,6 +702,8 @@
       toggleBlankLanding(false);
       const ok = await loadBars(true);
       if (!ok) { updateOmniboxDisplay(); return; }
+      // 换股后重建空态引导语，否则示例里还留着上一只股票的名字。
+      if (!state.messages.length) renderChatStream();
       if (state.layoutMode !== '1x1' && state.panes.length) {
         state.panes[0] = { symbol: state.symbol, timeframe: state.tf };
         await applyGridLayoutRender();
@@ -1155,6 +1157,24 @@
         ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(padL + plotW, y); ctx.stroke();
         ctx.fillStyle = tc.muted || '#8b95a5';
         ctx.fillText(v.toFixed(2), padL + plotW + 8, y);
+      }
+
+      // 实时价标签：分时和 1D 用同一套排版，否则切到分时右侧只剩刻度、看不到现价。
+      const liveTagPx = livePx > 0 ? livePx : Number(pts[pts.length - 1].price);
+      if (liveTagPx > 0) {
+        const ty = Math.max(padT + 8, Math.min(padT + plotH - 8, yOf(liveTagPx)));
+        const tagTxt = liveTagPx.toFixed(2);
+        ctx.save();
+        ctx.font = 'bold 10.5px ui-monospace, Menlo, Consolas, monospace';
+        ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+        const padX = 6;
+        const tagW = Math.max(46, Math.min(padR - 4, Math.ceil(ctx.measureText(tagTxt).width) + padX * 2));
+        const tagX = W - tagW - 2;
+        ctx.fillStyle = (prev > 0 && liveTagPx < prev) ? tc.down : tc.up;
+        ctx.beginPath(); ctx.roundRect(tagX, ty - 9, tagW, 18, 3); ctx.fill();
+        ctx.fillStyle = '#ffffff';
+        ctx.fillText(tagTxt, tagX + padX, ty + 0.5, tagW - padX * 2);
+        ctx.restore();
       }
 
       // 昨收基准线
@@ -2021,10 +2041,25 @@
         stream.appendChild(note);
       }
       if (!state.messages.length) {
-        const symShort = shortSym(state.symbol || 'NVDA'), isOkx = (state.symbol || '').startsWith('OKX:');
+        const symShort = shortSym(state.symbol || '');
+        const isOkx = (state.symbol || '').startsWith('OKX:');
+        // 为什么这样写：示例必须跟着当前标的走。之前把 AMD/QQQ 写死在里面，
+        // 打开 PLTR 也显示「把 NVDA 近三个月走势…」，看着像跟这只股票无关。
+        const zhName = (state.symbolMeta && state.symbolMeta.name_zh) || '';
+        const label = zhName ? `${zhName}(${symShort})` : (symShort || '当前标的');
         const chips = isOkx
-          ? [`把 ${symShort} 近三个月走势分三步边讲边画给我`, `同图叠加 ETH-USDT 对比近期强弱`, `帮我在图上设一组盈亏比大于 2 的参考止损止盈线`, `切换 2×2 四宫格看 ${symShort} 的四周期共振`]
-          : [`把 ${symShort} 近三个月走势分三步边讲边画给我`, `把 AMD 和 QQQ 叠加到当前图上对比强弱`, `帮我切到 4 宫格看 ${symShort} 日周月季四周期共振`, `帮我在图上设一组盈亏比大于 2 的参考止损止盈线`];
+          ? [
+              `把 ${label} 近三个月走势分三步边讲边画给我`,
+              '同图叠加 ETH-USDT 对比近期强弱',
+              `帮我看看 ${label} 现在是趋势还是震荡`,
+              '帮我在图上设一组盈亏比大于 2 的参考止损止盈线',
+            ]
+          : [
+              `把 ${label} 近三个月走势分三步边讲边画给我`,
+              `帮我看看 ${label} 现在是趋势还是震荡，反转信号是什么`,
+              `把 QQQ 叠加到当前图上，看 ${label} 相对大盘的强弱`,
+              '帮我在图上设一组盈亏比大于 2 的参考止损止盈线',
+            ];
         const card = document.createElement('div'); card.className = 'chat-empty-card';
         card.innerHTML = `<div style="font-weight:600;font-size:12.5px;">工作表「${escapeHtml(state.activeSheetName)}」专属会话已就绪</div><div style="font-size:11.5px;color:var(--text-secondary);">Agent 实时感知当前折线/K线、均线系统、四宫格与风控线：</div>`;
         chips.forEach(q => { const b = document.createElement('button'); b.type = 'button'; b.className = 'prompt-chip'; b.textContent = q; b.onclick = () => sendChatFollowup(q); card.appendChild(b); });
