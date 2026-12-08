@@ -934,6 +934,24 @@
         last_price: next,
         change_pct: Math.round((next - prev) / prev * 10000) / 100,
       };
+
+      // 分时视图：把跳动中的现价按分钟补进数据集。
+      // 为什么：分时数据只在切过去时取一次，之后现价一直变而数据集不动，
+      // 「最后一根真实点」与现价之间的空档会越拉越大，超过 6 分钟就断线只剩孤点。
+      const d = state.intraday;
+      if (state.chartMode === 'intraday' && d && d.symbol === state.symbol && Array.isArray(d.points)) {
+        const pts = d.points;
+        const last = pts.length ? pts[pts.length - 1] : null;
+        const nowSec = Math.floor(Date.now() / 1000);
+        const bucket = nowSec - (nowSec % 60);
+        if (!last || bucket > last.ts) {
+          pts.push({ ts: bucket, price: next });
+          if (pts.length > 2000) pts.splice(0, pts.length - 2000);
+        } else if (bucket === last.ts) {
+          last.price = next; // 同一分钟内只更新最后价，不新增点
+        }
+      }
+
       renderLiveBanner();
       if (state.layoutMode === '1x1') requestBaseRender();
     }
@@ -959,6 +977,13 @@
         tickStream.onerror = () => { tickStreamLive = false; };
       } catch (_) { tickStreamLive = false; }
     }
+
+    // 分时数据定时刷新：停留期间也要把服务端最新的分钟点拉回来（45 秒一次，仅在可见时）。
+    setInterval(() => {
+      if (state.chartMode !== 'intraday') return;
+      if (document.visibilityState !== 'visible' || !state.symbol) return;
+      loadIntraday(true);
+    }, 45000);
 
     // 兜底轮询：仅在 SSE 不可用（或断线）时启用，避免双通道重复更新。
     setInterval(async () => {
