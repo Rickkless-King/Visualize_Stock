@@ -518,20 +518,25 @@
         const tab = document.createElement('div');
         tab.className = 'chrome-tab' + (s.sheet_id === state.activeSheetId ? ' active' : '');
         const cleanSym = shortSym(s.symbol);
+        const innerBox = document.createElement('div'); innerBox.className = 'tab-inner';
+        tab.appendChild(innerBox);
         if (cleanSym) {
           const b = QUICK_LAUNCH.find(x => x.ticker === cleanSym);
           const isOkx = s.symbol.startsWith('OKX:');
-          tab.appendChild(makeCorpLogoImg({
+          innerBox.appendChild(makeCorpLogoImg({
             ticker: cleanSym,
             logo_url: isOkx ? '' : `https://assets.parqet.com/logos/symbol/${cleanSym}?format=png`,
             logo_fallback: isOkx ? '' : `https://financialmodelingprep.com/image-stock/${cleanSym}.png`,
             brand_color: b ? b.color : '#2563eb',
           }));
         } else {
-          const dot = document.createElement('span'); dot.className = 'blank-tab-dot'; tab.appendChild(dot);
+          const dot = document.createElement('span'); dot.className = 'blank-tab-dot'; innerBox.appendChild(dot);
         }
         const title = document.createElement('span'); title.className = 'tab-title'; title.textContent = s.name;
-        tab.appendChild(title);
+        // 图标与标题包进 .tab-inner：窄屏时整块居中、标题自动隐藏，和 Chrome 一致。
+        innerBox.appendChild(title);
+        // 悬停显示完整名称（Chrome 的 tooltip 行为）
+        tab.title = cleanSym ? `${s.name} · ${cleanSym}` : s.name;
         if (state.sheets.length > 1) {
           const cls = document.createElement('span'); cls.className = 'tab-close'; cls.innerHTML = ico('close');
           cls.onclick = async ev => {
