@@ -17,6 +17,7 @@ import os
 from pathlib import Path
 import threading
 import time
+from datetime import datetime, timedelta
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query, Request
@@ -60,6 +61,8 @@ from providers.market_feed import (
 )
 from providers.quote_hub import get_hub
 from providers.us_equity import (
+    NY_TZ,
+    classify_us_session,
     fetch_daily_bars,
     fetch_us_intraday_and_quote,
     get_asset_profile,
@@ -268,14 +271,41 @@ def create_app(
         except Exception:
             pass
 
+        # ---- 时间窗：只保留「当前 23/5 周期」（美东 04:00 → 次日 04:00）----
+        # 为什么必须切窗：Yahoo 的 5 分钟序列一次给将近两天，而前端是按「美东时钟」铺 24 小时横轴的，
+        # 两天的同一时刻会叠在同一条竖线上，"现在"就被折到最左边（用户实测看到的错位就是这个）。
+        now_ts = int(time.time())
+        now_et = datetime.fromtimestamp(now_ts, tz=NY_TZ)
+        cycle_base = now_et if now_et.hour >= 4 else now_et - timedelta(days=1)
+        cycle_start_et = cycle_base.replace(hour=4, minute=0, second=0, microsecond=0)
+        cycle_start_ts = int(cycle_start_et.timestamp())
+        cycle_end_ts = cycle_start_ts + 86400
+
+        all_points = points
+        points = [p for p in all_points if cycle_start_ts <= p["ts"] < cycle_end_ts]
+        window_label = "今日"
+        # 盘前刚开盘时当前周期可能只有一两个点，图表会几乎空白；
+        # 这时退回上一个完整周期，并明确告诉前端"这是上一交易日"，不做无声替换。
+        if len(points) < 3:
+            prev_start = cycle_start_ts - 86400
+            prev_points = [p for p in all_points if prev_start <= p["ts"] < cycle_start_ts]
+            if len(prev_points) >= 3:
+                points = prev_points
+                cycle_start_ts, cycle_end_ts = prev_start, cycle_start_ts
+                window_label = "上一交易日"
+
+        session_now = data.get("session_now") or classify_us_session(now_ts)[0]
         return {
             "symbol": norm_sym,
             "points": points,
             "prev_close": data.get("prev_close"),
             "last_price": data.get("last_price"),
-            "session_now": data.get("session_now"),
+            "session_now": session_now,
             "source": data.get("source"),
             "updated_at": data.get("updated_at"),
+            "window_start": cycle_start_ts,
+            "window_end": cycle_end_ts,
+            "window_label": window_label,
         }
 
     @app.get("/api/market/tick-stats")

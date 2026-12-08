@@ -1158,7 +1158,24 @@
       const livePx = Number(state.liveSession?.last_price || d.last_price || 0);
       const prev = Number(d.prev_close || state.liveSession?.prev_close || 0);
       const nowTs = Math.floor(Date.now() / 1000);
-      if (livePx > 0 && (!pts.length || nowTs - pts[pts.length - 1].ts > 120)) pts.push({ ts: nowTs, price: livePx, live: true });
+      // 只有「现在」落在当前显示的时间窗内，才把现价补成最后一个点；
+      // 否则（比如窗口已退到上一交易日）现价会被按 24h 取模折到最左边，看起来像穿越。
+      const winStart = Number(d.window_start || 0), winEnd = Number(d.window_end || 0);
+      const nowInWindow = !winStart || (nowTs >= winStart && nowTs < winEnd);
+      if (livePx > 0 && nowInWindow && (!pts.length || nowTs - pts[pts.length - 1].ts > 120)) {
+        pts.push({ ts: nowTs, price: livePx, live: true });
+      }
+
+      // 标题栏必须说清「这是哪一段行情」：原来分时视图沿用了 1D 的标题，
+      // 用户看到「VEEV 1D」却画着分时，自然分不清时段。
+      const hudEl = $('ohlcHud');
+      if (hudEl) {
+        const sessMap = { pre_market: '盘前', regular: '盘中', after_hours: '盘后', overnight: '夜盘', closed: '休市' };
+        const sessTxt = sessMap[d.session_now] || '';
+        const winTxt = d.window_label || '今日';
+        const symTxt = shortSym(state.symbol || '').replace(/^US:|^OKX:/, '');
+        hudEl.innerHTML = `<b>${escapeHtml(symTxt)}</b> <span style="color:var(--text-secondary);">分时 · ${escapeHtml(winTxt)}${sessTxt ? ' · ' + escapeHtml(sessTxt) : ''}</span>`;
+      }
 
       const padL = 14, padR = 74, padT = 38, padB = 30;
       const plotW = Math.max(10, W - padL - padR), plotH = Math.max(10, H - padT - padB);
