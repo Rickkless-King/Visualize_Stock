@@ -1704,12 +1704,7 @@
         g.beginPath(); g.roundRect(bx, by, tw, 20, 4); g.fill(); g.stroke();
         g.fillStyle = ln.color; g.fillText(label, bx + padX, by + 10);
         g.restore();
-        // 为什么把标签框也登记为把手：标签抬到线上方后，鼠标抓到的是标签而不是那条线，
-        // 只登记线的 ±6px 会让用户觉得「拖不动了」。现在抓标签或抓线都能拖。
-        state.riskHandleBoxes.push({
-          role: ln.role, y, x1: padL, x2: W - padR,
-          lx1: bx, lx2: bx + tw, ly1: by, ly2: by + 20,
-        });
+        state.riskHandleBoxes.push({ role: ln.role, y, x1: padL, x2: W - padR });
       });
     }
 
@@ -2366,12 +2361,8 @@
       hideCatalystPopover();
       const mx = e.clientX - state._stageGeom.left, my = e.clientY - state._stageGeom.top;
       for (const box of state.riskHandleBoxes) {
-        const onLine = mx >= box.x1 && mx <= box.x2 && Math.abs(my - box.y) <= 6;
-        const onLabel = box.lx1 !== undefined && mx >= box.lx1 && mx <= box.lx2 && my >= box.ly1 && my <= box.ly2;
-        if (onLine || onLabel) {
-          // 记录鼠标与线之间的偏移：抓标签拖动时线不会突然跳到鼠标位置。
-          state.riskDragState = { role: box.role, oldPrice: state.riskPlan[box.role], offsetY: my - box.y };
-          canvas.style.cursor = 'ns-resize'; return;
+        if (mx >= box.x1 && mx <= box.x2 && Math.abs(my - box.y) <= 6) {
+          state.riskDragState = { role: box.role, oldPrice: state.riskPlan[box.role] }; canvas.style.cursor = 'ns-resize'; return;
         }
       }
       for (const ab of state.anchorHitBoxes) {
@@ -2403,11 +2394,7 @@
       const p = state._plot;
       if (!p || (!state.riskDragState && !state.anchorDragState && !state.dragState)) return;
       const mx = e.clientX - state._stageGeom.left, my = e.clientY - state._stageGeom.top;
-      if (state.riskDragState) {
-        const dragY = my - (state.riskDragState.offsetY || 0);
-        state.riskPlan[state.riskDragState.role] = Math.max(0.01, Number(p.priceOfY(dragY).toFixed(2)));
-        requestBaseRender(); return;
-      }
+      if (state.riskDragState) { state.riskPlan[state.riskDragState.role] = Math.max(0.01, Number(p.priceOfY(my).toFixed(2))); requestBaseRender(); return; }
       if (state.anchorDragState) {
         const clamped = Math.max(0, Math.min(state.bars.length - 1, Math.round((mx - p.padL) / p.barStep + p.vStart - 0.5)));
         const b = state.bars[clamped], rawP = p.priceOfY(my);
@@ -2464,9 +2451,7 @@
       if (!state._plot || state.dragState || state.riskDragState || state.anchorDragState) return;
       const mx = e.clientX - state._stageGeom.left, my = e.clientY - state._stageGeom.top, p = state._plot;
       state.hoverPos = { x: mx, y: my }; state.hoverSlot = Math.floor((mx - p.padL) / p.barStep + p.vStart);
-      const hitRisk = state.riskHandleBoxes.some(b =>
-        (mx >= b.x1 && mx <= b.x2 && Math.abs(my - b.y) <= 6) ||
-        (b.lx1 !== undefined && mx >= b.lx1 && mx <= b.lx2 && my >= b.ly1 && my <= b.ly2));
+      const hitRisk = state.riskHandleBoxes.some(b => mx >= b.x1 && mx <= b.x2 && Math.abs(my - b.y) <= 6);
       const hitPin = state.anchorHitBoxes.some(b => mx >= b.x && mx <= b.x + b.w && my >= b.y && my <= b.y + b.h) || state.pinHitBoxes.some(b => mx >= b.x && mx <= b.x + b.w && my >= b.y && my <= b.y + b.h);
       canvas.style.cursor = hitRisk ? 'ns-resize' : (hitPin ? 'pointer' : 'crosshair');
       scheduleCrosshairRender();
