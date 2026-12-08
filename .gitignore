@@ -54,3 +54,6 @@ Thumbs.db
 # 本地 AI 会话记忆与私密资料（绝不入库）
 /.workbuddy/
 /_profile_resume.md
+
+# 一次性调试产物
+/nvda_tmp.json
