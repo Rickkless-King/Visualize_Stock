@@ -240,7 +240,7 @@
       themeColors: null,
       sheets: [], activeSheetId: '', activeSheetName: 'NVDA分析', activeThreadId: '', threadEpoch: 1,
       symbol: 'US:NVDA', symbolMeta: {}, assetProfile: {}, tf: '1D',
-      bars: [], pins: [], liveSession: {}, futureHorizon: { events: [], future_dates: [], source_mode: '' },
+      bars: [], pins: [], liveSession: {}, futureHorizon: { events: [], future_dates: [], source_mode: '' }, threadCache: new Map(),
       dataSource: 'sqlite_cache', isOfflineFallback: false,
       customVisibleCats: null, chartMode: 'daily', intraday: null, chartStyle: 'line_only', chartStyleExplicit: false, maPeriods: [],
       showAiLayer: true, compareSymbols: [], compareOverlays: null,
@@ -513,6 +513,28 @@
     // ================= 1. 多工作表标签与防竞态落盘 =================
     function renderSheetTabs() {
       const bar = $('sheetTabsBar');
+    // 悬停预取：只预热，不改状态。命中后切标签时可直接用缓存秒开。
+    const _prefetching = new Set();
+    function prefetchSheet(sheetId) {
+      const s = state.sheets.find(x => x.sheet_id === sheetId);
+      if (!s || !s.symbol) return;
+      const key = `${s.symbol}|${s.timeframe || '1D'}`;
+      if (!state.paneDataCache[key] && !_prefetching.has(key)) {
+        _prefetching.add(key);
+        fetch(`/api/bars?symbol=${encodeURIComponent(s.symbol)}&tf=${encodeURIComponent(s.timeframe || '1D')}`)
+          .then(r => (r.ok ? r.json() : null))
+          .then(d => { if (d && d.bars) state.paneDataCache[key] = d; })
+          .catch(() => {})
+          .finally(() => _prefetching.delete(key));
+      }
+      if (s.active_thread_id && !state.threadCache.has(s.active_thread_id)) {
+        fetch(`/api/agent/threads/${encodeURIComponent(s.active_thread_id)}`)
+          .then(r => (r.ok ? r.json() : null))
+          .then(d => { const ms = (d && d.thread && d.thread.messages) || []; if (ms.length) state.threadCache.set(s.active_thread_id, ms); })
+          .catch(() => {});
+      }
+    }
+
       bar.innerHTML = '';
       state.sheets.forEach(s => {
         const tab = document.createElement('div');
@@ -537,6 +559,8 @@
         innerBox.appendChild(title);
         // 悬停显示完整名称（Chrome 的 tooltip 行为）
         tab.title = cleanSym ? `${s.name} · ${cleanSym}` : s.name;
+        // 悬停即预取：把行情与会话提前拉进内存，点下去就是"已经在手边"。
+        tab.addEventListener('mouseenter', () => prefetchSheet(s.sheet_id));
         if (state.sheets.length > 1) {
           const cls = document.createElement('span'); cls.className = 'tab-close'; cls.innerHTML = ico('close');
           cls.onclick = async ev => {
@@ -608,23 +632,41 @@
       state.unlockedStep = Number(st.unlockedStep || 3);
       state.selectedIdx = null; state.selectedPin = null; hideCatalystPopover();
 
-      if (preloadedThread) {
-        state.messages = preloadedThread.messages || [];
-      } else if (state.activeThreadId) {
-        const r = await fetch(`/api/agent/threads/${encodeURIComponent(state.activeThreadId)}`);
-        if (myEpoch !== state.threadEpoch) return;
-        state.messages = r.ok ? ((await r.json()).thread?.messages || []) : [];
-      } else state.messages = [];
+      // ① 先用内存缓存「瞬间上屏」：行情与会话都不等网络，切标签不再白屏干等。
+      const cacheKey = `${state.symbol}|${state.tf}`;
+      const cachedBars = state.symbol ? state.paneDataCache[cacheKey] : null;
+      const cachedMsgs = state.activeThreadId ? state.threadCache.get(state.activeThreadId) : null;
+      if (cachedBars) applyBarsPayload(cachedBars, false, st.viewStart, st.viewEnd);
+      if (preloadedThread) state.messages = preloadedThread.messages || [];
+      else if (cachedMsgs) state.messages = cachedMsgs;
+      else state.messages = [];
 
       renderSheetTabs();
       toggleBlankLanding(!state.symbol);
-      if (state.symbol) {
-        await loadBars(false, st.viewStart, st.viewEnd);
-        if (myEpoch !== state.threadEpoch) return;
-      }
+      if (state.messages.length) renderChatStream();
+
+      // ② 并行拉取：会话与行情同时发出。之前是「先等会话、再等行情」两次串行往返，
+      // 这是切标签卡顿的主因；并行后至少省掉一整个网络往返。
+      const threadPromise = preloadedThread
+        ? Promise.resolve(preloadedThread.messages || [])
+        : (state.activeThreadId
+            ? fetch(`/api/agent/threads/${encodeURIComponent(state.activeThreadId)}`)
+                .then(r => (r.ok ? r.json() : null))
+                .then(d => (d && d.thread && d.thread.messages) || [])
+                .catch(() => [])
+            : Promise.resolve([]));
+      const barsPromise = state.symbol ? loadBars(false, st.viewStart, st.viewEnd) : Promise.resolve(true);
+
+      const fetchedMsgs = await threadPromise;
+      if (myEpoch !== state.threadEpoch) return;
+      state.messages = fetchedMsgs;
+      if (state.activeThreadId) state.threadCache.set(state.activeThreadId, fetchedMsgs);
+      renderChatStream();
+
+      await barsPromise;
+      if (myEpoch !== state.threadEpoch) return;
       await applyGridLayoutRender();
       syncToolbarActiveStates();
-      renderChatStream();
     }
 
     const buildSheetSavePayload = (overrideSheet = null) => overrideSheet
@@ -770,28 +812,9 @@
       } catch (_) {}
     }
 
-    async function loadBars(resetZoom = true, savedStart = null, savedEnd = null) {
-      if (!state.symbol) return false;
-      if (state.barsAbort) state.barsAbort.abort();
-      const ctrl = new AbortController();
-      state.barsAbort = ctrl;
-      const mySeq = ++state.barsReqSeq;
-
-      const cmp = (state.compareSymbols || []).join(',');
-      const anchorBar = (!resetZoom && savedStart != null && state.bars[savedStart]) ? state.bars[savedStart].time : '';
-      const url = cmp
-        ? `/api/market/feed?symbol=${encodeURIComponent(state.symbol)}&tf=${encodeURIComponent(state.tf)}&compare=${encodeURIComponent(cmp)}&anchor_time=${encodeURIComponent(anchorBar)}`
-        : `/api/bars?symbol=${encodeURIComponent(state.symbol)}&tf=${encodeURIComponent(state.tf)}`;
-
-      let res;
-      try { res = await fetch(url, { signal: ctrl.signal }); }
-      catch (err) { if (err.name === 'AbortError') return false; alert('加载行情超时，请稍后重试'); return false; }
-      if (mySeq !== state.barsReqSeq) return false;
-      if (!res.ok) { const err = await res.json().catch(() => ({ detail: '加载行情失败' })); alert(err.detail || '加载行情失败'); return false; }
-
-      const data = await res.json();
-      if (mySeq !== state.barsReqSeq) return false;
-
+    // 为什么抽出来：切标签时先用缓存里的行情包「瞬间画出来」，再后台请求最新数据覆盖。
+    // 原来每次切换都要等一次网络往返（约 0.3–0.9 秒）才开始画，这就是用户感知的卡顿。
+    function applyBarsPayload(data, resetZoom = true, savedStart = null, savedEnd = null) {
       state.symbol = data.symbol; state.symbolMeta = data.symbol_meta || {}; state.assetProfile = data.asset_profile || {};
       state.bars = data.bars || []; state.pins = data.pins || [];
       state.liveSession = data.live_session || {}; state.futureHorizon = data.future_horizon || { events: [], future_dates: [] };
@@ -821,12 +844,37 @@
         state.viewEnd = Math.min(maxEnd, Math.max(state.viewStart + 6, Math.min(savedEnd, state.copilotCollapsed ? maxEnd : liveEnd)));
       }
 
-      if (state.riskPlan && state.riskPlan.enabled) await refreshRiskEvalFromServer();
+      if (state.riskPlan && state.riskPlan.enabled) refreshRiskEvalFromServer();
       syncToolbarActiveStates();
       requestBaseRender();
       if (state.drawerOpen) renderDrawer();
+    }
 
-      // 非阻塞自动更新当前标的未来事件催化时间轴
+    async function loadBars(resetZoom = true, savedStart = null, savedEnd = null) {
+      if (!state.symbol) return false;
+      if (state.barsAbort) state.barsAbort.abort();
+      const ctrl = new AbortController();
+      state.barsAbort = ctrl;
+      const mySeq = ++state.barsReqSeq;
+
+      const cmp = (state.compareSymbols || []).join(',');
+      const anchorBar = (!resetZoom && savedStart != null && state.bars[savedStart]) ? state.bars[savedStart].time : '';
+      const url = cmp
+        ? `/api/market/feed?symbol=${encodeURIComponent(state.symbol)}&tf=${encodeURIComponent(state.tf)}&compare=${encodeURIComponent(cmp)}&anchor_time=${encodeURIComponent(anchorBar)}`
+        : `/api/bars?symbol=${encodeURIComponent(state.symbol)}&tf=${encodeURIComponent(state.tf)}`;
+
+      let res;
+      try { res = await fetch(url, { signal: ctrl.signal }); }
+      catch (err) { if (err.name === 'AbortError') return false; alert('加载行情超时，请稍后重试'); return false; }
+      if (mySeq !== state.barsReqSeq) return false;
+      if (!res.ok) { const err = await res.json().catch(() => ({ detail: '加载行情失败' })); alert(err.detail || '加载行情失败'); return false; }
+
+      const data = await res.json();
+      if (mySeq !== state.barsReqSeq) return false;
+
+      applyBarsPayload(data, resetZoom, savedStart, savedEnd);
+      if (state.chartMode === 'intraday') loadIntraday(true);
+      connectTickStream();
       triggerDynamicCatalystRefresh(state.symbol, state.tf, mySeq);
       return true;
     }
@@ -2648,6 +2696,15 @@
       if (res.ok) {
         const data = await res.json(); state.sheets = data.sheets || [];
         if (state.sheets.length) await activateSheet(state.sheets[0], data.initial_thread || null);
+      }
+      // 空闲时预热其余标签的行情与会话：用户第一次点过去也能直接出图。
+      // 只预热 4 个、且尊重"省流量"设置，避免手机流量下偷偷下载几十兆。
+      const conn = navigator.connection || {};
+      if (!conn.saveData) {
+        const idle = window.requestIdleCallback || ((fn) => setTimeout(fn, 800));
+        idle(() => {
+          state.sheets.filter(s => s.sheet_id !== state.activeSheetId).slice(0, 4).forEach(s => prefetchSheet(s.sheet_id));
+        }, { timeout: 2500 });
       }
     })();
   </script>
