@@ -242,7 +242,7 @@
       symbol: 'US:NVDA', symbolMeta: {}, assetProfile: {}, tf: '1D',
       bars: [], pins: [], liveSession: {}, futureHorizon: { events: [], future_dates: [], source_mode: '' },
       dataSource: 'sqlite_cache', isOfflineFallback: false,
-      customVisibleCats: null, chartMode: 'intraday', intraday: null, chartStyle: 'line_only', chartStyleExplicit: false, maPeriods: [],
+      customVisibleCats: null, chartMode: 'daily', intraday: null, chartStyle: 'line_only', chartStyleExplicit: false, maPeriods: [],
       showAiLayer: true, compareSymbols: [], compareOverlays: null,
       layoutMode: '1x1', panes: [], activePaneIdx: 0, paneDataCache: {}, gridHoverTime: null,
       riskPlan: { enabled: false, entry: 0, stop: 0, target: 0, eval: null }, riskDragState: null, pendingDeltas: [],
@@ -586,7 +586,9 @@
       // UI 版本迁移：老工作表里存着 candle_live / MA(10,20)，用户要求默认纯折线且不勾均线，
       // 因此 uiVersion 不匹配时一次性重置，之后仍尊重用户手动切换。
       const upToDate = Number(st.uiVersion || 0) >= 3;
-      state.chartMode = (upToDate ? (st.chartMode || 'intraday') : 'intraday');
+      // 为什么默认 daily：新开标签要先看到 1D 走势（用户明确要求），分时只在手动点「分时」时进入。
+      // 已有工作表若保存过 chartMode 仍按保存值恢复，不覆盖用户自己的选择。
+      state.chartMode = (upToDate ? (st.chartMode || 'daily') : 'daily');
       state.intraday = null;
       state.chartStyleExplicit = upToDate ? Boolean(st.chartStyleExplicit) : false;
       state.chartStyle = (upToDate && state.chartStyleExplicit) ? (st.chartStyle || 'line_only') : 'line_only';
@@ -1081,6 +1083,17 @@
       return ((hh - 4 + 24) % 24) + mm / 60;
     }
 
+    // 按可用宽度把文字截成「…」结尾，而不是按固定字数硬切。
+    // 为什么：原来 `.slice(0, 12)` 会把「美联储 FOMC 利率决议与点阵图」切成「美联储 FOMC 利率决」，
+    // 把「日本央行/精神/指挥棒」这类长标题切得莫名其妙，用户看着像乱码。
+    function fitText(ctx, text, maxW) {
+      const s = String(text || '');
+      if (ctx.measureText(s).width <= maxW) return s;
+      let cut = s;
+      while (cut.length > 1 && ctx.measureText(`${cut}…`).width > maxW) cut = cut.slice(0, -1);
+      return `${cut}…`;
+    }
+
     function renderIntradayChart(ctx, W, H, tc) {
       const d = state.intraday || {};
       const pts = (d.points || []).slice();
@@ -1109,10 +1122,24 @@
       const yOf = v => padT + plotH - ((v - mn) / (mx - mn)) * plotH;
       const xOf = hr => padL + (Math.max(0, Math.min(24, hr)) / 24) * plotW;
 
-      // 时段底色：常规 05.5–12，夜盘 16–24
+      // 时段底色：盘前 0–5.5 / 盘中 5.5–12 / 盘后 12–16 / 夜盘 16–24（跨次日 04:00）
+      // 为什么加强对比：原来只有 0.035 透明度、还缺盘前和盘后两段，浅色主题下几乎看不出分区，
+      // 用户根本分不清哪一段是夜盘。这里四段各给一个可辨但不抢线的底色，并在段内标字。
       ctx.save();
-      ctx.fillStyle = 'rgba(37, 99, 235, 0.035)'; ctx.fillRect(xOf(5.5), padT, xOf(12) - xOf(5.5), plotH);
-      ctx.fillStyle = 'rgba(99, 102, 241, 0.055)'; ctx.fillRect(xOf(16), padT, xOf(24) - xOf(16), plotH);
+      const sessionBands = [
+        { from: 0, to: 5.5, fill: 'rgba(148, 163, 184, 0.16)', label: '盘前' },
+        { from: 5.5, to: 12, fill: 'rgba(16, 185, 129, 0.10)', label: '盘中' },
+        { from: 12, to: 16, fill: 'rgba(245, 158, 11, 0.14)', label: '盘后' },
+        { from: 16, to: 24, fill: 'rgba(99, 102, 241, 0.16)', label: '夜盘' },
+      ];
+      ctx.font = '10px -apple-system, "Microsoft YaHei", sans-serif';
+      ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+      sessionBands.forEach(b => {
+        ctx.fillStyle = b.fill;
+        ctx.fillRect(xOf(b.from), padT, xOf(b.to) - xOf(b.from), plotH);
+        ctx.fillStyle = tc.muted || 'rgba(139,149,165,0.9)';
+        ctx.fillText(b.label, (xOf(b.from) + xOf(b.to)) / 2, padT + 3);
+      });
       ctx.restore();
 
       // 横向网格 + 右侧价格刻度
@@ -1314,9 +1341,11 @@
             futEvents.forEach((ev, idx) => {
               const frac = Math.min(0.92, Math.max(0.08, (ev.trading_days_away || (idx * 4 + 2)) / Math.max(8, totalSlots)));
               const fx = Math.min(W - padR - 16, Math.max(divX + 12, xOfAbs(liveEndSlot + frac * futSlots)));
-              const badgeText = `${ev.badge || '◇'} ${(ev.title || '').slice(0, 12)}`;
+              const fullText = `${ev.badge || '◇'} ${ev.title || ''}`;
               ctx.font = '10.5px sans-serif';
-              const bw = Math.min(144, Math.max(70, Math.floor(availW * 0.45)), ctx.measureText(badgeText).width + 14);
+              // 先按整条标题量宽度，再交给 fitText 用「…」收尾；上限放宽到 210px，避免只剩几个字。
+              const bw = Math.min(210, Math.max(70, Math.floor(availW * 0.62)), ctx.measureText(fullText).width + 14);
+              const badgeText = fitText(ctx, fullText, Math.max(30, bw - 12));
               const bx = Math.min(W - padR - bw - 6, Math.max(divX + 4, fx - bw / 2));
 
               // 严格挑选第一条既不与任何已有胶囊水平/垂直碰撞的泳道（如所有同 X 重叠则强制垂直隔开 >= 24px）
@@ -2130,14 +2159,18 @@
           state.anchorDragState = { aiLine: ab.aiLine, endpoint: ab.endpoint, curTime: orig.time, curPrice: orig.price }; canvas.style.cursor = 'grabbing'; return;
         }
       }
+      state.pendingFutureCard = null;
       for (const hb of state.pinHitBoxes) {
         if (mx >= hb.x && mx <= hb.x + hb.w && my >= hb.y && my <= hb.y + hb.h) {
+          // 为什么这样改：未来催化胶囊铺满右侧一大片，原来「按下即弹卡片并 return」，
+          // 导致鼠标在那块区域怎么拖都拖不动图（用户反馈 ANT 尤其明显）。
+          // 现在先把胶囊记为待定点击、继续走拖拽流程；松开时若几乎没位移，才当点击打开卡片。
+          if (hb.isFutureCard) { state.pendingFutureCard = hb; break; }
           state.selectedPin = hb.pin;
           if (hb.barIdx != null) state.selectedIdx = hb.barIdx;
           if (state.drawerOpen) { state.drawerMode = 'pin'; renderDrawer(); }
           requestBaseRender();
-          if (hb.isFutureCard && state.copilotCollapsed) showCatalystPopover(hb.pin, hb);
-          else streamPinExplanation(hb.pin);
+          streamPinExplanation(hb.pin);
           return;
         }
       }
@@ -2186,7 +2219,20 @@
           state.messages.push({ role: 'assistant', content: '', forkData: d }); renderChatStream();
         }
       }
-      if (state.dragState) { const mv = state.dragState.moved; state.dragState = null; canvas.style.cursor = 'crosshair'; if (mv) schedulePersistSheet(); }
+      if (state.dragState) {
+        const mv = state.dragState.moved; state.dragState = null; canvas.style.cursor = 'crosshair';
+        if (mv) schedulePersistSheet();
+        else if (state.pendingFutureCard) {
+          // 松开且没拖动 = 真的点了一下胶囊，这时候才打开卡片/解释。
+          const hb = state.pendingFutureCard;
+          state.selectedPin = hb.pin;
+          if (state.drawerOpen) { state.drawerMode = 'pin'; renderDrawer(); }
+          requestBaseRender();
+          if (state.copilotCollapsed) showCatalystPopover(hb.pin, hb);
+          else streamPinExplanation(hb.pin);
+        }
+        state.pendingFutureCard = null;
+      }
     });
 
     canvas.addEventListener('mousemove', e => {
