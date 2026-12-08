@@ -93,6 +93,74 @@ function etSessionLabelFromClock(hh, mm) {
   return '夜盘(23/5)';
 }
 
+// 为什么这么写：分时要一眼分清夜盘/盘前/盘中/盘后，否则用户分不清"这段没成交"和"价格没动"。
+// 用浏览器自带的 Intl 时区库换算美东时间（不引第三方依赖），按相邻点的时段变化切段，
+// 而不是按固定像素画死格子——点变稀疏或跨日、跨冬夏令时都不会错位。
+const ET_CLOCK = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'America/New_York',
+  hour: '2-digit',
+  minute: '2-digit',
+  hour12: false,
+});
+
+function etMinutes(ts) {
+  const parts = ET_CLOCK.formatToParts(new Date(Number(ts) * 1000));
+  const hour = Number((parts.find((p) => p.type === 'hour') || {}).value || 0) % 24;
+  const minute = Number((parts.find((p) => p.type === 'minute') || {}).value || 0);
+  return hour * 60 + minute;
+}
+
+function sessionOf(ts) {
+  const m = etMinutes(ts);
+  if (m >= 570 && m < 960) return 'regular';
+  if (m >= 960 && m < 1200) return 'after';
+  if (m >= 240 && m < 570) return 'pre';
+  return 'night';
+}
+
+const SESSION_META = {
+  night: { key: 'sessionNight', label: '夜盘' },
+  pre: { key: 'sessionPre', label: '盘前' },
+  regular: { key: 'sessionRegular', label: '盘中' },
+  after: { key: 'sessionAfter', label: '盘后' },
+};
+
+function drawIntradaySessionBands(ctx, pts, xOfTs, plotLeft, plotRight, plotTop, plotBottom, tc) {
+  if (!pts.length) return;
+  const runs = [];
+  let current = sessionOf(pts[0].ts);
+  let startTs = pts[0].ts;
+  for (let i = 1; i < pts.length; i += 1) {
+    const kind = sessionOf(pts[i].ts);
+    if (kind !== current) {
+      runs.push({ kind: current, from: startTs, to: pts[i].ts });
+      current = kind;
+      startTs = pts[i].ts;
+    }
+  }
+  runs.push({ kind: current, from: startTs, to: pts[pts.length - 1].ts });
+
+  ctx.save();
+  for (const run of runs) {
+    const x0 = Math.max(plotLeft, xOfTs(run.from));
+    const x1 = Math.min(plotRight, xOfTs(run.to));
+    if (x1 - x0 < 1) continue;
+    ctx.fillStyle = tc[SESSION_META[run.kind].key];
+    ctx.fillRect(x0, plotTop, x1 - x0, plotBottom - plotTop);
+  }
+  ctx.font = '10px system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'top';
+  for (const run of runs) {
+    const x0 = Math.max(plotLeft, xOfTs(run.from));
+    const x1 = Math.min(plotRight, xOfTs(run.to));
+    if (x1 - x0 < 42) continue;
+    ctx.fillStyle = tc.axisText;
+    ctx.fillText(SESSION_META[run.kind].label, (x0 + x1) / 2, plotTop + 4);
+  }
+  ctx.restore();
+}
+
 function renderIntradayChart(kCanvas, ctx, w, h) {
   const tc = getThemeColors();
   const payload = state.intraday || {};
@@ -133,6 +201,9 @@ function renderIntradayChart(kCanvas, ctx, w, h) {
   const tMin = Number(pts[0].ts);
   const tMax = Math.max(tMin + 60, Number(pts[pts.length - 1].ts));
   const xOfTs = (ts) => plotLeft + ((ts - tMin) / (tMax - tMin)) * plotW;
+
+  // 先铺时段底色，再画网格与价格线，保证底色永远在最低层。
+  drawIntradaySessionBands(ctx, pts, xOfTs, plotLeft, plotRight, plotTop, plotBottom, tc);
 
   // Gridlines & price axis
   ctx.strokeStyle = tc.grid;

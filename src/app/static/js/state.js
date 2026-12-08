@@ -148,6 +148,13 @@ export function getThemeColors() {
     textSecondary: g('--text-secondary', '#94a3b8'),
     lineStroke: state.theme === 'light' ? '#0f172a' : '#e2e8f0',
     lineAreaTop: state.theme === 'light' ? 'rgba(37,99,235,0.14)' : 'rgba(56,189,248,0.18)',
+    // 为什么这么写：分时图要把「夜盘 / 盘前 / 盘中 / 盘后」四段用不同底色区分开，
+    // 但颜色必须跟着主题走。这里用低透明度纯色叠加在画布上，浅色主题再降一档，
+    // 保证任何主题下都只做"分区提示"而不抢走价格线本身的视觉重量。
+    sessionNight: state.theme === 'light' ? 'rgba(99,102,241,0.06)' : 'rgba(99,102,241,0.11)',
+    sessionPre: state.theme === 'light' ? 'rgba(148,163,184,0.07)' : 'rgba(148,163,184,0.10)',
+    sessionRegular: state.theme === 'light' ? 'rgba(16,185,129,0.05)' : 'rgba(16,185,129,0.08)',
+    sessionAfter: state.theme === 'light' ? 'rgba(245,158,11,0.06)' : 'rgba(245,158,11,0.10)',
   };
   return state.themeColors;
 }

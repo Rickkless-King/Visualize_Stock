@@ -296,7 +296,22 @@ def create_app(
                     _INTRADAY_RESP_CACHE.popitem(last=False)
             return dict(res_okx)
 
-        data = fetch_us_intraday_and_quote(ticker)
+        try:
+            data = fetch_us_intraday_and_quote(ticker)
+        except Exception as exc:
+            # 为什么这么写：上游 Yahoo 超时/限流时不能让整个分时接口 500。
+            # 500 会让前端只剩「加载中」，用户以为功能坏了；这里降级成空点集并显式带上原因，
+            # 前端照常画出空态提示，1D 走势与实时价走另外的链路不受影响。
+            return {
+                "symbol": norm_sym,
+                "points": [],
+                "prev_close": None,
+                "last_price": None,
+                "session_now": None,
+                "source": "unavailable",
+                "reason": f"{type(exc).__name__}: {exc}"[:160],
+                "updated_at": int(time.time()),
+            }
         try:
             _, daily_bars, _, _ = load_authoritative_daily_bars(active_db, norm_sym, live=True)
             closed, _hint = _split_closed_and_active_day(daily_bars, norm_sym, True)

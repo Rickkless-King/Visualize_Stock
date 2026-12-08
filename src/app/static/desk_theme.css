@@ -343,6 +343,16 @@ table.audit-tbl th { color: var(--text-muted); font-weight: 600; }
 
 .chat-stream { flex: 1; min-height: 0; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 10px; overscroll-behavior: contain; }
 .chat-empty-card { border: 1px dashed var(--border-strong); border-radius: var(--radius-md); padding: 12px; background: var(--bg-elevated); display: flex; flex-direction: column; gap: 8px; }
+/* 引导语与可点击示例：让新用户不用想「能问什么」，点一下就发出，和聊天软件一致。 */
+.chat-hint-title { font-size: 12.5px; color: var(--text-secondary); line-height: 1.6; }
+.chat-hint-list { display: flex; flex-direction: column; gap: 6px; }
+.chat-hint-chip {
+  text-align: left; padding: 7px 10px; border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle); background: var(--bg-surface);
+  color: var(--text-primary); font-size: 12.5px; line-height: 1.5; cursor: pointer;
+  font-family: inherit; transition: border-color .12s ease, background .12s ease;
+}
+.chat-hint-chip:hover { border-color: var(--border-focus); background: var(--accent-soft); }
 .prompt-chip { text-align: left; padding: 7px 9px; border-radius: var(--radius-sm); border: 1px solid var(--border-subtle); background: var(--bg-surface); color: var(--text-secondary); cursor: pointer; line-height: 1.4; }
 .prompt-chip:hover { border-color: var(--border-focus); color: var(--text-primary); background: var(--accent-soft); }
 .msg { padding: 9px 11px; border-radius: var(--radius-md); border: 1px solid var(--border-subtle); background: var(--bg-elevated); font-size: 12.5px; line-height: 1.55; word-break: break-word; }
@@ -379,9 +389,14 @@ table.audit-tbl th { color: var(--text-muted); font-weight: 600; }
   width: 100%; white-space: pre-wrap; word-wrap: break-word; overflow-wrap: break-word; border: none; margin: 0;
 }
 .composer-highlight { position: relative; min-height: 36px; color: var(--text-primary); pointer-events: none; z-index: 1; }
+/* 为什么改：原设计是「透明 textarea + 镜像高亮层」，但镜像层没有任何 JS 去更新，
+   结果是打字看不见字（只剩一个光标在闪）。这里改成常规可输入文本域、隐藏镜像层，
+   高度交给 JS 随内容自适应，行为与常见聊天框一致。 */
+.composer-highlight { display: none; }
 .composer-textarea {
-  position: absolute; top: 0; left: 0; right: 0; width: 100%; min-height: 36px; background: transparent;
-  color: transparent; caret-color: var(--text-primary); resize: none; outline: none; overflow: hidden; z-index: 2;
+  position: static; width: 100%; min-height: 36px; background: transparent;
+  color: var(--text-primary); caret-color: var(--text-primary); resize: none; outline: none;
+  overflow-y: hidden; z-index: 2;
 }
 .composer-textarea::placeholder { color: var(--text-muted); }
 .composer-token-url { background: rgba(56, 189, 248, 0.22); color: #38bdf8; text-decoration: underline; text-underline-offset: 2px; border-radius: 3px; }

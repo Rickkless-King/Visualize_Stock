@@ -126,8 +126,26 @@ export function renderChatMessages(messages) {
   if (!stream) return;
   stream.innerHTML = '';
   if (!messages || !messages.length) {
-    const empty = el('div', 'chat-empty-hint');
-    empty.innerHTML = '<b>Copilot 2.0 协同分析台</b><br/>可直接要求：画走势三步结构、叠加对比、切四宫格、回测双均线、DuckDB 全市场筛选或设置 2R 风控线。';
+    // 为什么这么写：新用户打开右侧栏时不知道该问什么，空面板等于浪费一半屏幕。
+    // 这里放三句「可以直接点」的示例，用大白话描述真实用法，点一下就等于自己输入并发送，
+    // 比列一堆功能名词更能让人上手。
+    const empty = el('div', 'chat-empty-card chat-empty-hint');
+    const rawSym = String(state.symbol || '').replace(/^US:|^OKX:/, '');
+    const name = (state.symbolMeta && state.symbolMeta.name_zh) || rawSym || '这只股票';
+    empty.appendChild(el('div', 'chat-hint-title', `想了解${name}？可以直接点下面的问题，也可以自己输入`));
+    const list = el('div', 'chat-hint-list');
+    const guides = [
+      `帮我分析最近 5 个交易日${name}的股价走势`,
+      `${name}目前处于什么趋势中？`,
+      `就${name}现在的走势而言，反转信号是什么？`,
+    ];
+    for (const q of guides) {
+      const chip = el('button', 'chat-hint-chip', q);
+      chip.type = 'button';
+      chip.addEventListener('click', () => sendChatMessage(q));
+      list.appendChild(chip);
+    }
+    empty.appendChild(list);
     stream.appendChild(empty);
     return;
   }
@@ -298,6 +316,15 @@ export async function openVaultModal() {
   modal.style.display = 'flex';
 }
 
+// 为什么单独抽一个函数：输入框在「打字 / 发送后清空 / 点示例按钮填充」三种时机都要重算高度，
+// 只有一处置 auto 再读 scrollHeight 才不会出现越撑越大的经典坑，并统一封顶 160px。
+function autoGrowComposer(input) {
+  if (!input) return;
+  input.style.height = 'auto';
+  input.style.height = `${Math.min(input.scrollHeight, 160)}px`;
+  input.style.overflowY = input.scrollHeight > 160 ? 'auto' : 'hidden';
+}
+
 export function bindCopilotControls() {
   const form = $('chatForm');
   const input = $('chatInput');
@@ -306,6 +333,7 @@ export function bindCopilotControls() {
       e.preventDefault();
       const val = input.value;
       input.value = '';
+      autoGrowComposer(input);
       sendChatMessage(val);
     });
     input.addEventListener('keydown', (e) => {
@@ -313,9 +341,13 @@ export function bindCopilotControls() {
         e.preventDefault();
         const val = input.value;
         input.value = '';
+        autoGrowComposer(input);
         sendChatMessage(val);
       }
     });
+    input.addEventListener('input', () => autoGrowComposer(input));
+    input.addEventListener('focus', () => autoGrowComposer(input));
+    autoGrowComposer(input);
   }
 
   $('btnOpenVault')?.addEventListener('click', openVaultModal);
