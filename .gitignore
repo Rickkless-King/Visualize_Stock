@@ -1,4 +1,4 @@
-# Python & Virtual Environment
+# ===== Python / 构建产物 =====
 .venv/
 venv/
 __pycache__/
@@ -10,28 +10,9 @@ __pycache__/
 dist/
 build/
 
-# Secrets & Local Config
+# ===== 密钥与本地配置（绝不上传）=====
 .env
 .env.local
-
-# Local Notes, Prototypes & Private Playbooks
-SOP.md
-MEMORY.md
-AGENTS.md
-CLAUDE.md
-PROGRESS.md
-docs/
-devlog/
-playgrounds/
-skills/private/
-tests/evals_private/
-workbuddy*.md
-岗位调研_*.md
-
-# Local Market Data, Models & Databases
-data/*
-!data/sample/
-!data/sample/**
 *.db
 *.sqlite
 *.sqlite3
@@ -42,22 +23,35 @@ data/*
 *.onnx
 *.tmp
 
-# IDE & Local State
+# ===== 本地市场数据（只公开样例）=====
+data/*
+!data/sample/
+!data/sample/**
+
+# ===== 文档：公开仓只留 README.md，其余全部本地留存 =====
+# 这些文件含 GCP 修订版名/密钥名、红区学习进度、求职时间线与个人学习记录。
+# 若哪天想把某一份公开，用 git add -f <文件> 单独放行。
+/STATE.md
+/ARCHITECTURE.md
+/DEPLOY.md
+/PRODUCT.md
+/LEARNING.md
+/AGENTS.md
+docs/
+devlog/
+personal/
+workbuddy*.md
+岗位调研_*.md
+
+# ===== 学习与私密素材 =====
+skills/private/
+tests/evals_private/
+
+# ===== 本地状态 =====
+.workbuddy/
 .vscode/
 .idea/
 .claude/
 .DS_Store
 Thumbs.db
-/Codex制作可浏览网页Markdown.md
-/START_HERE.md
-
-# 本地 AI 会话记忆与私密资料（绝不入库）
-/.workbuddy/
-/_profile_resume.md
-
-# 一次性调试产物
 /nvda_tmp.json
-
-# 归档与个人资料（本地留存，不入库）
-/personal/
-/docs/archive/
