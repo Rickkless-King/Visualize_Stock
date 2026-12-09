@@ -1100,7 +1100,19 @@
 
       // 盘中实时折线（严格从最后一根收盘锚点延展至 liveEndSlot，绝不画成未定型蜡烛，也无绿/蓝底带）
       const ls = liveSession || {};
-      if (ls.is_trading && ls.last_price > 0 && barEnd === bars.length - 1) {
+      // 为什么不再用 is_trading 卡死：收盘/清算窗（20:00–21:00 ET）时 is_trading=false，
+      // 端点和价格牌会一起消失，用户以为"最新价没了"。休市时最后一点就是收盘价，
+      // 直接把端点交回去即可，不需要那条"收盘→现价"的连线。
+      if (Number(ls.last_price) > 0 && barEnd === bars.length - 1) {
+        if (!ls.is_trading) {
+          const lastB = bars[bars.length - 1];
+          const prevC = bars.length > 1 ? bars[bars.length - 2].close : lastB.close;
+          return {
+            endX: xOf(bars.length - 1),
+            endY: yOf(lastB.close),
+            liveCol: lastB.close >= prevC ? tc.up : tc.down,
+          };
+        }
         const xStart = xOf(bars.length - 1), yStart = yOf(bars[bars.length - 1].close);
         // 只画「已收盘锚点 → 当前价」一条直线。
         // 曾经的写法是把最近 120 个 5 分钟点均匀塞进最后一根日线右侧一个槽位：
@@ -1364,6 +1376,50 @@
       if (cc) { const cctx = cc.getContext('2d'); cctx.clearRect(0, 0, cc.width, cc.height); }
     }
 
+    // 可见区间的最高/最低标注：随缩放实时重算，1D/1W/1M/1Q 都显示。
+    // 为什么跟着缩放走：用户看的是「当前视野里的极值」，不是全历史极值。
+    function drawVisibleExtremes(ctx, { bars, vStart, vEnd, xOfAbs, yOf, padL, padT, priceH, plotRight, tc, isUsdt }) {
+      if (!bars.length || vEnd < vStart) return;
+      let hi = -Infinity, lo = Infinity, hiIdx = -1, loIdx = -1;
+      for (let i = vStart; i <= vEnd; i += 1) {
+        const b = bars[i]; if (!b) continue;
+        const h = Number(b.high ?? b.close), l = Number(b.low ?? b.close);
+        if (Number.isFinite(h) && h > hi) { hi = h; hiIdx = i; }
+        if (Number.isFinite(l) && l < lo) { lo = l; loIdx = i; }
+      }
+      if (hiIdx < 0 || loIdx < 0) return;
+
+      const drawOne = (idx, price, text, above, color) => {
+        const x = xOfAbs(idx), y = yOf(price);
+        ctx.save();
+        ctx.font = '600 10.5px ui-monospace, Consolas, monospace';
+        ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+        const padX = 5, th = 17;
+        const tw = Math.ceil(ctx.measureText(text).width) + padX * 2;
+        let bx = x + 9;
+        if (bx + tw > plotRight) bx = x - tw - 9;
+        bx = Math.max(padL + 2, Math.min(bx, plotRight - tw));
+        let by = above ? y - 14 : y + 14;
+        by = Math.max(padT + th / 2 + 2, Math.min(padT + priceH - th / 2 - 2, by));
+
+        ctx.fillStyle = color; ctx.globalAlpha = 0.95;
+        ctx.beginPath(); ctx.arc(x, y, 2.6, 0, Math.PI * 2); ctx.fill();
+
+        ctx.strokeStyle = color; ctx.globalAlpha = 0.4; ctx.lineWidth = 1;
+        ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(bx + (bx > x ? 0 : tw), by); ctx.stroke();
+
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = tc.overlayBg; ctx.strokeStyle = color; ctx.lineWidth = 1;
+        ctx.beginPath(); ctx.roundRect(bx, by - th / 2, tw, th, 4); ctx.fill(); ctx.stroke();
+        ctx.fillStyle = color;
+        ctx.fillText(text, bx + padX, by + 0.5);
+        ctx.restore();
+      };
+
+      drawOne(hiIdx, hi, `最高 ${fmtPrice(hi, isUsdt)}`, true, tc.up);
+      drawOne(loIdx, lo, `最低 ${fmtPrice(lo, isUsdt)}`, false, tc.down);
+    }
+
     function renderBaseChart() {
       if (state.layoutMode !== '1x1') { pulseMarker.style.display = 'none'; return; }
       if (!state._stageGeom.W && !syncCanvasSizeFromRect(canvas, state._stageGeom)) return;
@@ -1558,6 +1614,10 @@
           padL, padR, padT, priceH, yOf, xOf: xOfAbs, barW, chartStyle: state.chartStyle,
           maPeriods: state.maPeriods, liveSession: state.liveSession, tc, isMain: true,
         });
+        drawVisibleExtremes(ctx, {
+          bars, vStart, vEnd: visEndBar, xOfAbs, yOf,
+          padL, padT, priceH, plotRight: W - padR, tc, isUsdt,
+        });
       }
 
       if (!isCompare) {
@@ -1604,6 +1664,8 @@
       // 同步 GPU 合成高频呼吸光点（0 JS 重绘循环）
       if (liveEndpoint && liveEndpoint.endX >= padL && liveEndpoint.endX <= W - padR) {
         pulseMarker.style.display = 'block';
+        // 休市时保留端点但不呼吸：呼吸代表"正在跳"，收盘了还跳是撒谎。
+        pulseMarker.classList.toggle('idle', !state.liveSession?.is_trading);
         pulseMarker.style.color = liveEndpoint.liveCol;
         pulseMarker.style.transform = `translate3d(${liveEndpoint.endX.toFixed(1)}px, ${liveEndpoint.endY.toFixed(1)}px, 0)`;
       } else {
@@ -1612,7 +1674,7 @@
 
       // 实时价右轴水牌
       const lsNow = state.liveSession || {};
-      if (!isCompare && lsNow.is_trading && lsNow.last_price > 0) {
+      if (!isCompare && Number(lsNow.last_price) > 0) {
         const ly = Math.max(padT + 8, Math.min(padT + priceH - 8, yOf(lsNow.last_price)));
         const tagTxt = fmtPrice(lsNow.last_price, isUsdt);
         ctx.save();

@@ -209,6 +209,10 @@ button, select, input, textarea { font-family: inherit; font-size: 12px; color: 
   animation: liveBreathe 4.5s cubic-bezier(0.37, 0, 0.63, 1) infinite;
   will-change: transform, opacity;
 }
+/* 休市状态：端点保留但不呼吸——呼吸代表"正在跳"，收盘了还跳是撒谎 */
+.live-pulse-marker.idle .pulse-ring { animation: none; opacity: 0.16; transform: scale(0.6); }
+.live-pulse-marker.idle .pulse-core { opacity: 0.75; }
+
 .pulse-core {
   position: absolute; width: 8px; height: 8px; margin: -4px 0 0 -4px;
   border-radius: 50%; background: currentColor; border: 1.5px solid #ffffff;
