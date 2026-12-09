@@ -1382,49 +1382,48 @@
       if (cc) { const cctx = cc.getContext('2d'); cctx.clearRect(0, 0, cc.width, cc.height); }
     }
 
-    // 可见区间最高/最低：标签居中放在「最高点的正上方」「最低点的正下方」。
-    // 为什么不再放右侧轴上：用户的眼睛在曲线上，数字要长在极值旁边才对得上；
-    // 放轴上会逼人左右来回扫。数字随缩放实时重算，1D/1W/1M/1Q 都显示。
+    // 可见区间最高/最低：标签紧贴极值点（最高在上、最低在下），只显示数字。
+    // 关键：折线图画的是「收盘价」，所以极值也必须取收盘价，否则点会飘到线外几十像素
+    // （之前取 bar.high/low，用户看到的就是"标签没贴着走势"）。只有 K 线模式才用 high/low。
     function drawVisibleExtremes(ctx, { bars, vStart, vEnd, xOfAbs, yOf, padL, padT, priceH, plotRight, tc, isUsdt }) {
       if (!bars.length || vEnd < vStart) return;
+      const useHiLo = state.chartStyle && state.chartStyle !== 'line_only';
       let hi = -Infinity, lo = Infinity, hiIdx = -1, loIdx = -1;
       for (let i = vStart; i <= vEnd; i += 1) {
         const b = bars[i]; if (!b) continue;
-        const h = Number(b.high ?? b.close), l = Number(b.low ?? b.close);
+        const c = Number(b.close);
+        const h = useHiLo ? Number(b.high ?? c) : c;
+        const l = useHiLo ? Number(b.low ?? c) : c;
         if (Number.isFinite(h) && h > hi) { hi = h; hiIdx = i; }
         if (Number.isFinite(l) && l < lo) { lo = l; loIdx = i; }
       }
       if (hiIdx < 0 || loIdx < 0) return;
 
-      const drawOne = (idx, price, color, prefix, above) => {
+      const drawOne = (idx, price, color, above) => {
         const x = xOfAbs(idx), y = yOf(price);
         ctx.save();
-        // 极值点
         ctx.fillStyle = color;
-        ctx.beginPath(); ctx.arc(x, y, 2.6, 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath(); ctx.arc(x, y, 2.4, 0, Math.PI * 2); ctx.fill();
 
-        ctx.font = '600 10.5px ui-monospace, Consolas, monospace';
+        // 只显示数字：去掉货币符号与前缀，避免"最高 $360.83"这种冗余
+        const txt = fmtPrice(price, isUsdt).replace(/^[^\d-]+/, '');
+        ctx.font = '600 11px ui-monospace, Consolas, monospace';
         ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
-        const txt = `${prefix}${fmtPrice(price, isUsdt)}`;
-        const padX = 5, th = 15;
-        const tw = Math.ceil(ctx.measureText(txt).width) + padX * 2;
-        // 水平方向以极值点为中心，超出绘图区再夹回来
+        const tw = Math.ceil(ctx.measureText(txt).width);
         let bx = x - tw / 2;
         bx = Math.max(padL + 2, Math.min(bx, plotRight - tw - 2));
-        // 垂直方向：高点放上方、低点放下方；贴到边界就翻到另一侧
-        let by = above ? y - 15 : y + 15;
-        if (above && by - th / 2 < padT + 2) by = y + 15;
-        if (!above && by + th / 2 > padT + priceH - 2) by = y - 15;
+        // 贴着点：上方 11px / 下方 11px（含半个字高，实际留白约 5px）
+        let by = above ? y - 11 : y + 11;
+        if (above && by < padT + 7) by = y + 11;
+        if (!above && by > padT + priceH - 7) by = y - 11;
 
-        ctx.fillStyle = tc.overlayBg;
-        ctx.beginPath(); ctx.roundRect(bx, by - th / 2, tw, th, 3); ctx.fill();
         ctx.fillStyle = color;
-        ctx.fillText(txt, bx + padX, by + 0.5);
+        ctx.fillText(txt, bx, by);
         ctx.restore();
       };
 
-      drawOne(hiIdx, hi, tc.up, '最高 ', true);
-      drawOne(loIdx, lo, tc.down, '最低 ', false);
+      drawOne(hiIdx, hi, tc.up, true);
+      drawOne(loIdx, lo, tc.down, false);
     }
 
     function renderBaseChart() {
