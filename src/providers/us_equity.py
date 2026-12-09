@@ -863,9 +863,18 @@ def get_live_session_status(ts: float | None = None) -> dict[str, Any]:
         "after_hours": "盘后交易中",
     }.get(session_code, "交易中")
     label_zh = f"{session_zh} 🟢 美东时间 {et_hms}" if is_trading else f"休市中 ⚪ 美东时间 {et_hms}"
+
+    # 为什么还要单独给一个 is_trading_day：前端要判断"端点该不该呼吸"。
+    # is_trading 只表示"此刻是否撮合"，清算窗(20:00–21:00 ET)也是 false，
+    # 但那时候行情仍在传（盘后价还在更新），端点应该照常跳动；
+    # 真正没有行情进来的是周末与全天法定假日（感恩节/马丁路德金日等）。
+    nominal = dt_et.date() + timedelta(days=1) if dt_et.hour >= 21 else dt_et.date()
+    is_trading_day = nominal.weekday() < 5 and nominal.strftime("%Y-%m-%d") not in US_MARKET_HOLIDAYS
+
     return {
         "session": session_code,
         "is_trading": is_trading,
+        "is_trading_day": is_trading_day,
         "label_zh": label_zh,
         "detail_zh": SESSION_LABELS_ZH.get(session_code, session_code),
         "et_clock": dt_et.strftime("%Y-%m-%d %H:%M:%S ET"),

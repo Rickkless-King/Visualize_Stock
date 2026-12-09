@@ -1104,7 +1104,10 @@
       // 端点和价格牌会一起消失，用户以为"最新价没了"。休市时最后一点就是收盘价，
       // 直接把端点交回去即可，不需要那条"收盘→现价"的连线。
       if (Number(ls.last_price) > 0 && barEnd === bars.length - 1) {
-        if (!ls.is_trading) {
+        // 判断依据不是「此刻是否撮合」，而是「今天有没有行情进来」：
+        // 交易日内的清算窗(20:00–21:00 ET)、盘前盘后夜盘都仍在收价 → 照常呼吸 + 虚线；
+        // 只有周末与全天法定假日（感恩节/马丁路德金日等）才静止。
+        if (ls.is_trading_day === false) {
           const lastB = bars[bars.length - 1];
           const prevC = bars.length > 1 ? bars[bars.length - 2].close : lastB.close;
           return {
@@ -1376,9 +1379,9 @@
       if (cc) { const cctx = cc.getContext('2d'); cctx.clearRect(0, 0, cc.width, cc.height); }
     }
 
-    // 可见区间的最高/最低标注：随缩放实时重算，1D/1W/1M/1Q 都显示。
-    // 为什么跟着缩放走：用户看的是「当前视野里的极值」，不是全历史极值。
-    function drawVisibleExtremes(ctx, { bars, vStart, vEnd, xOfAbs, yOf, padL, padT, priceH, plotRight, tc, isUsdt }) {
+    // 可见区间最高/最低：标注画在右侧价格轴上（与刻度同一视觉体系），不遮挡曲线。
+    // 数字随缩放实时重算，1D/1W/1M/1Q 都显示。
+    function drawVisibleExtremes(ctx, { bars, vStart, vEnd, xOfAbs, yOf, padT, priceH, plotRight, padR, tc, isUsdt, liveTagY }) {
       if (!bars.length || vEnd < vStart) return;
       let hi = -Infinity, lo = Infinity, hiIdx = -1, loIdx = -1;
       for (let i = vStart; i <= vEnd; i += 1) {
@@ -1389,35 +1392,51 @@
       }
       if (hiIdx < 0 || loIdx < 0) return;
 
-      const drawOne = (idx, price, text, above, color) => {
+      const usedYs = [];
+      const drawOne = (idx, price, color, prefix) => {
         const x = xOfAbs(idx), y = yOf(price);
         ctx.save();
-        ctx.font = '600 10.5px ui-monospace, Consolas, monospace';
-        ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
-        const padX = 5, th = 17;
-        const tw = Math.ceil(ctx.measureText(text).width) + padX * 2;
-        let bx = x + 9;
-        if (bx + tw > plotRight) bx = x - tw - 9;
-        bx = Math.max(padL + 2, Math.min(bx, plotRight - tw));
-        let by = above ? y - 14 : y + 14;
-        by = Math.max(padT + th / 2 + 2, Math.min(padT + priceH - th / 2 - 2, by));
-
-        ctx.fillStyle = color; ctx.globalAlpha = 0.95;
-        ctx.beginPath(); ctx.arc(x, y, 2.6, 0, Math.PI * 2); ctx.fill();
-
-        ctx.strokeStyle = color; ctx.globalAlpha = 0.4; ctx.lineWidth = 1;
-        ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(bx + (bx > x ? 0 : tw), by); ctx.stroke();
-
-        ctx.globalAlpha = 1;
-        ctx.fillStyle = tc.overlayBg; ctx.strokeStyle = color; ctx.lineWidth = 1;
-        ctx.beginPath(); ctx.roundRect(bx, by - th / 2, tw, th, 4); ctx.fill(); ctx.stroke();
         ctx.fillStyle = color;
-        ctx.fillText(text, bx + padX, by + 0.5);
+        ctx.beginPath(); ctx.arc(x, y, 2.4, 0, Math.PI * 2); ctx.fill();
+        // 到右轴的淡虚线：只做「这个数字对应哪根」的对齐提示，不抢曲线
+        ctx.strokeStyle = color; ctx.globalAlpha = 0.28; ctx.lineWidth = 1; ctx.setLineDash([3, 4]);
+        ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(plotRight, y); ctx.stroke();
+        ctx.restore();
+
+        const txt = `${prefix}${fmtPrice(price, isUsdt)}`;
+        ctx.save();
+        ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+        const padX = 4, th = 16, maxW = padR - 6;
+        let fs = 10;
+        ctx.font = `bold ${fs}px ui-monospace, Consolas, monospace`;
+        let tw = Math.ceil(ctx.measureText(txt).width) + padX * 2;
+        while (tw > maxW && fs > 8) {
+          fs -= 0.5;
+          ctx.font = `bold ${fs}px ui-monospace, Consolas, monospace`;
+          tw = Math.ceil(ctx.measureText(txt).width) + padX * 2;
+        }
+
+        // 纵向避让：先夹进绘图区，再避开现价牌与另一个极值牌，避免叠在一起看不清
+        let by = Math.max(padT + th / 2 + 1, Math.min(padT + priceH - th / 2 - 1, y));
+        const conflicts = [liveTagY, ...usedYs].filter(v => v != null);
+        for (let guard = 0; guard < 6; guard += 1) {
+          const hit = conflicts.find(v => Math.abs(v - by) < th + 3);
+          if (hit == null) break;
+          by = hit + (by >= hit ? th + 3 : -(th + 3));
+          by = Math.max(padT + th / 2 + 1, Math.min(padT + priceH - th / 2 - 1, by));
+        }
+        usedYs.push(by);
+
+        const bx = plotRight + 2, bw = Math.min(maxW, tw);
+        ctx.fillStyle = color;
+        ctx.beginPath(); ctx.roundRect(bx, by - th / 2, bw, th, 3); ctx.fill();
+        ctx.fillStyle = '#ffffff';
+        ctx.fillText(txt, bx + padX, by + 0.5, bw - padX * 2);
         ctx.restore();
       };
 
-      drawOne(hiIdx, hi, `最高 ${fmtPrice(hi, isUsdt)}`, true, tc.up);
-      drawOne(loIdx, lo, `最低 ${fmtPrice(lo, isUsdt)}`, false, tc.down);
+      drawOne(hiIdx, hi, tc.up, '高 ');
+      drawOne(loIdx, lo, tc.down, '低 ');
     }
 
     function renderBaseChart() {
@@ -1614,9 +1633,11 @@
           padL, padR, padT, priceH, yOf, xOf: xOfAbs, barW, chartStyle: state.chartStyle,
           maPeriods: state.maPeriods, liveSession: state.liveSession, tc, isMain: true,
         });
+        const _lsPrice = Number(state.liveSession?.last_price) || 0;
         drawVisibleExtremes(ctx, {
           bars, vStart, vEnd: visEndBar, xOfAbs, yOf,
-          padL, padT, priceH, plotRight: W - padR, tc, isUsdt,
+          padT, priceH, plotRight: W - padR, padR, tc, isUsdt,
+          liveTagY: _lsPrice > 0 ? Math.max(padT + 8, Math.min(padT + priceH - 8, yOf(_lsPrice))) : null,
         });
       }
 
@@ -1665,7 +1686,7 @@
       if (liveEndpoint && liveEndpoint.endX >= padL && liveEndpoint.endX <= W - padR) {
         pulseMarker.style.display = 'block';
         // 休市时保留端点但不呼吸：呼吸代表"正在跳"，收盘了还跳是撒谎。
-        pulseMarker.classList.toggle('idle', !state.liveSession?.is_trading);
+        pulseMarker.classList.toggle('idle', state.liveSession?.is_trading_day === false);
         pulseMarker.style.color = liveEndpoint.liveCol;
         pulseMarker.style.transform = `translate3d(${liveEndpoint.endX.toFixed(1)}px, ${liveEndpoint.endY.toFixed(1)}px, 0)`;
       } else {
