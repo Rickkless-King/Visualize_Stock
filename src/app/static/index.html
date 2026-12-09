@@ -1122,7 +1122,10 @@
         // 这会把整段盘后+夜盘横向压扁成密密麻麻一段，还会从周五收盘价起笔伪造出陡降，
         // 形状与券商分时图必然对不上。宁可只给一条直线，也不画一条错的"分时"。
         const livePts = [{ price: ls.last_price }];
-        const xLiveEnd = isMain ? Math.min((g.canvas.width / (window.devicePixelRatio || 1)) - padR - 14, xOf(bars.length + 1.15)) : xOf(bars.length + 1.15);
+        // 呼吸点固定在绘图区最右侧：用户要看的是"现在多少钱"，把它塞进历史区间里会让人以为
+        // 那是某个历史时点。收盘→现价的虚线负责把"最后一根 K 线"和"现在"连起来。
+        const canvasW = g.canvas.width / (window.devicePixelRatio || 1);
+        const xLiveEnd = isMain ? (canvasW - padR - 14) : xOf(bars.length + 1.15);
         const liveCol = ls.last_price >= bars[bars.length - 1].close ? tc.up : tc.down;
 
         g.save();
@@ -1379,9 +1382,10 @@
       if (cc) { const cctx = cc.getContext('2d'); cctx.clearRect(0, 0, cc.width, cc.height); }
     }
 
-    // 可见区间最高/最低：标注画在右侧价格轴上（与刻度同一视觉体系），不遮挡曲线。
-    // 数字随缩放实时重算，1D/1W/1M/1Q 都显示。
-    function drawVisibleExtremes(ctx, { bars, vStart, vEnd, xOfAbs, yOf, padT, priceH, plotRight, padR, tc, isUsdt, liveTagY }) {
+    // 可见区间最高/最低：标签居中放在「最高点的正上方」「最低点的正下方」。
+    // 为什么不再放右侧轴上：用户的眼睛在曲线上，数字要长在极值旁边才对得上；
+    // 放轴上会逼人左右来回扫。数字随缩放实时重算，1D/1W/1M/1Q 都显示。
+    function drawVisibleExtremes(ctx, { bars, vStart, vEnd, xOfAbs, yOf, padL, padT, priceH, plotRight, tc, isUsdt }) {
       if (!bars.length || vEnd < vStart) return;
       let hi = -Infinity, lo = Infinity, hiIdx = -1, loIdx = -1;
       for (let i = vStart; i <= vEnd; i += 1) {
@@ -1392,51 +1396,35 @@
       }
       if (hiIdx < 0 || loIdx < 0) return;
 
-      const usedYs = [];
-      const drawOne = (idx, price, color, prefix) => {
+      const drawOne = (idx, price, color, prefix, above) => {
         const x = xOfAbs(idx), y = yOf(price);
         ctx.save();
+        // 极值点
         ctx.fillStyle = color;
-        ctx.beginPath(); ctx.arc(x, y, 2.4, 0, Math.PI * 2); ctx.fill();
-        // 到右轴的淡虚线：只做「这个数字对应哪根」的对齐提示，不抢曲线
-        ctx.strokeStyle = color; ctx.globalAlpha = 0.28; ctx.lineWidth = 1; ctx.setLineDash([3, 4]);
-        ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(plotRight, y); ctx.stroke();
-        ctx.restore();
+        ctx.beginPath(); ctx.arc(x, y, 2.6, 0, Math.PI * 2); ctx.fill();
 
-        const txt = `${prefix}${fmtPrice(price, isUsdt)}`;
-        ctx.save();
+        ctx.font = '600 10.5px ui-monospace, Consolas, monospace';
         ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
-        const padX = 4, th = 16, maxW = padR - 6;
-        let fs = 10;
-        ctx.font = `bold ${fs}px ui-monospace, Consolas, monospace`;
-        let tw = Math.ceil(ctx.measureText(txt).width) + padX * 2;
-        while (tw > maxW && fs > 8) {
-          fs -= 0.5;
-          ctx.font = `bold ${fs}px ui-monospace, Consolas, monospace`;
-          tw = Math.ceil(ctx.measureText(txt).width) + padX * 2;
-        }
+        const txt = `${prefix}${fmtPrice(price, isUsdt)}`;
+        const padX = 5, th = 15;
+        const tw = Math.ceil(ctx.measureText(txt).width) + padX * 2;
+        // 水平方向以极值点为中心，超出绘图区再夹回来
+        let bx = x - tw / 2;
+        bx = Math.max(padL + 2, Math.min(bx, plotRight - tw - 2));
+        // 垂直方向：高点放上方、低点放下方；贴到边界就翻到另一侧
+        let by = above ? y - 15 : y + 15;
+        if (above && by - th / 2 < padT + 2) by = y + 15;
+        if (!above && by + th / 2 > padT + priceH - 2) by = y - 15;
 
-        // 纵向避让：先夹进绘图区，再避开现价牌与另一个极值牌，避免叠在一起看不清
-        let by = Math.max(padT + th / 2 + 1, Math.min(padT + priceH - th / 2 - 1, y));
-        const conflicts = [liveTagY, ...usedYs].filter(v => v != null);
-        for (let guard = 0; guard < 6; guard += 1) {
-          const hit = conflicts.find(v => Math.abs(v - by) < th + 3);
-          if (hit == null) break;
-          by = hit + (by >= hit ? th + 3 : -(th + 3));
-          by = Math.max(padT + th / 2 + 1, Math.min(padT + priceH - th / 2 - 1, by));
-        }
-        usedYs.push(by);
-
-        const bx = plotRight + 2, bw = Math.min(maxW, tw);
+        ctx.fillStyle = tc.overlayBg;
+        ctx.beginPath(); ctx.roundRect(bx, by - th / 2, tw, th, 3); ctx.fill();
         ctx.fillStyle = color;
-        ctx.beginPath(); ctx.roundRect(bx, by - th / 2, bw, th, 3); ctx.fill();
-        ctx.fillStyle = '#ffffff';
-        ctx.fillText(txt, bx + padX, by + 0.5, bw - padX * 2);
+        ctx.fillText(txt, bx + padX, by + 0.5);
         ctx.restore();
       };
 
-      drawOne(hiIdx, hi, tc.up, '高 ');
-      drawOne(loIdx, lo, tc.down, '低 ');
+      drawOne(hiIdx, hi, tc.up, '最高 ', true);
+      drawOne(loIdx, lo, tc.down, '最低 ', false);
     }
 
     function renderBaseChart() {
@@ -1633,11 +1621,9 @@
           padL, padR, padT, priceH, yOf, xOf: xOfAbs, barW, chartStyle: state.chartStyle,
           maPeriods: state.maPeriods, liveSession: state.liveSession, tc, isMain: true,
         });
-        const _lsPrice = Number(state.liveSession?.last_price) || 0;
         drawVisibleExtremes(ctx, {
           bars, vStart, vEnd: visEndBar, xOfAbs, yOf,
-          padT, priceH, plotRight: W - padR, padR, tc, isUsdt,
-          liveTagY: _lsPrice > 0 ? Math.max(padT + 8, Math.min(padT + priceH - 8, yOf(_lsPrice))) : null,
+          padL, padT, priceH, plotRight: W - padR, tc, isUsdt,
         });
       }
 
