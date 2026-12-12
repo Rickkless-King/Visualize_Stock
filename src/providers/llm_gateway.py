@@ -238,9 +238,17 @@ def stream_pin_attribution(
     llm_cfg: dict[str, Any],
     session_id: str = "",
     transport: httpx.BaseTransport | None = None,
+    lang: str = "zh",
 ) -> Iterator[dict[str, Any]]:
     """统一产出图钉归因 SSE 事件字典序列：trace -> token* -> [usage] -> done."""
     messages = prepare_pin_attribution_messages(pin)
+    if lang == "en":
+        # 剧本与工具语义保持中文不变，只在末尾追加输出语言指令，避免动红区学习代码。
+        messages[0]["content"] += (
+            "\n\n[Output language] Write your entire response in English, including all section headings "
+            "and the falsification heading '### What would change this view?'. Keep exact numbers unchanged."
+        )
+        messages[1]["content"] += "\n\nReply in English."
     timing_late = "防倒果为因预警" in messages[1]["content"]
     raw_key = (llm_cfg.get("api_key") or "").strip()
     model_name = llm_cfg.get("model", "deepseek-chat") if raw_key else "local-rule-preview"
@@ -281,6 +289,10 @@ def stream_pin_attribution(
         }
 
 
-def format_sse_event(event: str, data: dict[str, Any]) -> str:
-    """将事件名与字典编码为浏览器标准 SSE (Server-Sent Events) 帧文本."""
-    return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+def format_sse_event(event: str, data: dict[str, Any], event_id: int | str | None = None) -> str:
+    """将事件名与字典编码为浏览器标准 SSE (Server-Sent Events) 帧文本.
+
+    event_id 会写成 `id:` 行：前端断线重连时把它当 since 传回来，即可只收增量。
+    """
+    prefix = f"id: {event_id}\n" if event_id is not None else ""
+    return f"{prefix}event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"

@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+import re
 import json
 from pathlib import Path
 import threading
@@ -87,6 +88,33 @@ for _item in US_EQUITY_CATALOG:
     _ALIAS_TO_META[_item["name_en"].lower()] = _item
     for _al in _item["aliases"]:
         _ALIAS_TO_META[_al.lower()] = _item
+
+def _load_extended_names() -> dict[str, str]:
+    """加载全核心池中文名映射（518 只 S&P500+Nasdaq100）.
+
+    为什么单独放 JSON 而不是写进 CATALOG：CATALOG 是 29 只高频标的，带品牌色和别名；
+    扩展清单只解决「搜中文名或代码能找到标的」这一件事，不污染高频词典。
+    文件在 data/sample/ 下，随镜像发布（.dockerignore allow-list 放行）。
+    """
+    path = Path(__file__).resolve().parents[2] / "data" / "sample" / "us_names_zh.json"
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        return {str(k).upper(): str(v.get("name_zh") or "") for k, v in raw.items() if v.get("name_zh")}
+    except (OSError, ValueError, TypeError):
+        return {}
+
+
+_EXTENDED_NAMES: dict[str, str] = _load_extended_names()
+for _tk, _zh in _EXTENDED_NAMES.items():
+    if _tk not in _ALIAS_TO_META:
+        _ALIAS_TO_META[_tk.lower()] = {
+            "ticker": _tk,
+            "name_zh": _zh,
+            "name_en": _tk,
+            "color": "#64748b",
+            "aliases": (),
+        }
+    _ALIAS_TO_META.setdefault(_zh.lower(), _ALIAS_TO_META[_tk.lower()])
 
 _CRYPTO_ALIAS_TO_META: dict[str, dict[str, Any]] = {}
 for _item in CRYPTO_CATALOG:
@@ -250,8 +278,24 @@ def get_symbol_meta(symbol: str) -> dict[str, Any]:
     }
 
 
+def _load_full_universe() -> dict[str, str]:
+    """加载全市场代码→公司名（SEC 10,338 只），只在首次搜索时读一次."""
+    path = Path(__file__).resolve().parents[2] / "data" / "sample" / "us_universe.json"
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        return {str(k).upper(): str((v or {}).get("name_en") or "") for k, v in (raw.get("tickers") or {}).items()}
+    except (OSError, ValueError, TypeError):
+        return {}
+
+
+_FULL_UNIVERSE: dict[str, str] = _load_full_universe()
+
+
 def search_symbols(query: str = "", limit: int = 8) -> list[dict[str, Any]]:
-    """按代码、中文名、英文名跨市场搜索候选美股、ETF 与加密现货列表."""
+    """按代码、中文名、英文名跨市场搜索候选美股、ETF 与加密现货列表.
+
+    覆盖顺序：高频词典 → 核心池（含中文名） → 全市场代码/英文名 → 加密 → 兜底原始代码。
+    """
     q = (query or "").strip()
     if not q:
         defaults = [get_symbol_meta(item["ticker"]) for item in US_EQUITY_CATALOG[: max(1, limit - 2)]]
@@ -260,18 +304,49 @@ def search_symbols(query: str = "", limit: int = 8) -> list[dict[str, Any]]:
     q_low = q.lower()
     matches: list[dict[str, Any]] = []
     seen: set[str] = set()
+
+    def _push(ticker: str) -> bool:
+        """去重后追加；key 用最终 ticker，避免 NVDA 同时从词典和扩展池出现两次."""
+        meta = get_symbol_meta(ticker)
+        key = str(meta.get("ticker") or ticker).upper()
+        if key in seen:
+            return False
+        seen.add(key)
+        matches.append(meta)
+        return True
+
+    # 1) 高频词典与加密：优先命中，保证「英伟达」「BTC」这类输入排在最前
     for item in [*US_EQUITY_CATALOG, *CRYPTO_CATALOG]:
         haystack = [item["ticker"].lower(), item["name_zh"].lower(), item["name_en"].lower(), *item["aliases"]]
         if any(q_low in h for h in haystack):
-            seen.add(item["ticker"])
-            matches.append(get_symbol_meta(item["ticker"]))
+            _push(item["ticker"])
             if len(matches) >= limit:
-                break
+                return matches[:limit]
+
+    # 2) 扩展核心池中文名（518 只）—— 代码与中文都能命中
+    for tk, zh in _EXTENDED_NAMES.items():
+        if tk.upper() in seen:
+            continue
+        if q_low in tk.lower() or q_low in zh.lower() or zh.lower() in q_low:
+            _push(tk)
+            if len(matches) >= limit:
+                return matches[:limit]
+
+    # 3) 全市场代码 / 英文名（10,338 只）—— 长尾只用代码搜
+    for tk, name_en in _FULL_UNIVERSE.items():
+        if tk in seen:
+            continue
+        if q_low in tk.lower() or q_low in name_en.lower():
+            _push(tk)
+            if len(matches) >= limit:
+                return matches[:limit]
+
+    # 4) 兜底：只接受纯 ASCII 代码形态，别把「苹果公司」这种中文问句当代码塞进候选
     clean_upper = q.upper().replace("US:", "").replace("OKX:", "").strip()
     if is_supported_okx_pair(clean_upper) and clean_upper not in seen:
-        matches.append(get_symbol_meta(f"OKX:{clean_upper}"))
-    elif clean_upper.isalpha() and 1 <= len(clean_upper) <= 6 and clean_upper not in seen:
-        matches.append(get_symbol_meta(clean_upper))
+        _push(f"OKX:{clean_upper}")
+    elif re.fullmatch(r"[A-Z]{1,6}", clean_upper) and clean_upper not in seen:
+        _push(clean_upper)
     return matches[:limit]
 
 

@@ -121,7 +121,8 @@ def test_step3_2_agent2_react_tool_calling_and_sse_brushes(tmp_path: Path) -> No
                         {
                             "message": {
                                 "role": "assistant",
-                                "content": "",
+                                # narrated 契约：一轮必须先说一句再动笔，否则会被「画了没说」防线撤回
+                                "content": "先读卡尺，锁定近三个月的真实拐点，避免凭目测画线。",
                                 "tool_calls": [
                                     {
                                         "id": "call_r1_caliper",
@@ -151,7 +152,7 @@ def test_step3_2_agent2_react_tool_calling_and_sse_brushes(tmp_path: Path) -> No
                         {
                             "message": {
                                 "role": "assistant",
-                                "content": "",
+                                "content": "第一笔挂定调横幅，第二笔框出箱体，第三笔连支撑线，第四笔量等距目标，第五笔标破位点。",
                                 "tool_calls": [
                                     {
                                         "id": "call_b1",

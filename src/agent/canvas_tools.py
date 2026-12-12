@@ -228,7 +228,50 @@ DESK_TOOLS_SCHEMA: list[dict[str, Any]] = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "set_ma_lines",
+            "description": (
+                "工作台工具：在左侧 K 线图上叠加或移除均线。用户说「画 EMA10 / 画条 10 日均线 / 加 MA20 和 MA60 / "
+                "把均线去掉」时调用。注意本工具画的是简单移动平均（SMA/MA），不是指数移动平均（EMA），"
+                "用户点名 EMA 时必须在回答里如实说明这个差异。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "periods": {
+                        "type": "array",
+                        "items": {"type": "integer"},
+                        "description": "均线周期列表，如 [10] 表示一条 10 周期均线，[20, 60] 表示两条",
+                    },
+                    "enabled": {"type": "boolean", "description": "设为 false 则移除全部均线"},
+                },
+                "required": ["periods"],
+            },
+        },
+    },
 ]
+
+# 为什么分组：工具 schema 全量下发会占用大量 prefill（每轮都要重算），
+# 而绝大多数「这段走势怎么判断」并不需要任何画布操作。
+# 按意图只下发需要的子集，既省 prefill，也减少模型乱调工具。
+WORKBENCH_TOOL_NAMES: set[str] = {
+    "overlay_compare_series",
+    "set_workspace_grid",
+    "set_risk_plan_lines",
+    "clear_or_toggle_replay_layer",
+    "set_ma_lines",
+}
+
+DRAW_TOOL_NAMES: set[str] = {
+    "inspect_structure_caliper",
+    "set_context_banner",
+    "draw_zone",
+    "draw_trendline",
+    "draw_measured_move",
+    "draw_arrow_mark",
+}
 
 
 def _snap_point_to_needle(
@@ -513,6 +556,34 @@ def execute_desk_tool(
         if act == "clear":
             drawings.clear()
         return {"ok": True, "action": act}, None, {"type": "replay_layer_visibility", "action": act}
+
+    if tool_name == "set_ma_lines":
+        periods: list[int] = []
+        for item in args.get("periods") or []:
+            try:
+                p = int(item)
+            except (TypeError, ValueError):
+                continue
+            if 2 <= p <= 250 and p not in periods:
+                periods.append(p)
+        periods = sorted(periods)[:6]
+        enabled = bool(args.get("enabled", True))
+        if not enabled or not periods:
+            return (
+                {"ok": True, "ma_periods": [], "enabled": False},
+                None,
+                {"type": "set_ma_lines", "periods": [], "enabled": False},
+            )
+        return (
+            {
+                "ok": True,
+                "ma_periods": periods,
+                "enabled": True,
+                "note": "均线为简单移动平均（SMA），不是指数移动平均（EMA）；用户若要 EMA 请如实说明这个差异。",
+            },
+            None,
+            {"type": "set_ma_lines", "periods": periods, "enabled": True},
+        )
 
     obs, prim = execute_canvas_tool(tool_name, args, caliper, bars, drawings)
     return obs, prim, None

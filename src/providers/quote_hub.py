@@ -98,6 +98,11 @@ class QuoteHub:
         self._last_symbol_count = 0
         self._version = 0
         self._yf: dict[str, tuple[float, float]] = {}
+        # 动态标的租约：ensure() 每次点名都续租，超过 TTL 未再被点名就移出刷新池。
+        # 为什么必须有：没有它的话，用户浏览过的长尾股票会永久留在后台轮询，
+        # 逛 100 只就从 45 只膨胀到 145 只，等于变相全市场常驻——违背「只给打开的标签拉分时」。
+        self._dynamic_lease: dict[str, float] = {}
+        self._lease_ttl = float(os.getenv("QUOTE_HUB_LEASE_TTL", "120") or 120)
         self._record_enabled = os.getenv("RECORD_TICKS", "1") not in ("0", "false", "False")
         self._pending_ticks: dict[str, float] = {}
         self._last_tick_flush = 0.0
@@ -185,15 +190,18 @@ class QuoteHub:
             }
 
     def ensure(self, tickers: Iterable[str]) -> None:
-        """把新出现的标的并入刷新池（例如用户临时查了不在池里的代码）."""
+        """把当前订阅的标的并入刷新池并续租（例如用户打开了一个长尾代码的标签）."""
         new: list[str] = []
+        now = time.monotonic()
         with self._lock:
             for raw in tickers:
                 t = str(raw).upper().removeprefix("US:").strip()
-                if not t or t in self._base or t in self._dynamic:
+                if not t or t in self._base:
                     continue
-                self._dynamic.add(t)
-                new.append(t)
+                self._dynamic_lease[t] = now  # 每次 SSE 重连 / ticks 轮询都会续租
+                if t not in self._dynamic:
+                    self._dynamic.add(t)
+                    new.append(t)
         if new:
             # 立刻拉一次，避免新标的要等下一轮节拍
             try:
@@ -205,6 +213,13 @@ class QuoteHub:
     # ---------- 内部 ----------
     def _symbols(self) -> list[str]:
         with self._lock:
+            # 过期租约清理：关闭标签后不再续租，TTL 到期就停止轮询该标的。
+            expired = [t for t, lease in self._dynamic_lease.items() if time.monotonic() - lease > self._lease_ttl]
+            for t in expired:
+                self._dynamic.discard(t)
+                self._dynamic_lease.pop(t, None)
+                self._snapshot.pop(t, None)  # 顺手释放快照，避免内存随浏览历史增长
+                self._yf.pop(t, None)
             return self._base + sorted(self._dynamic)
 
     def _loop(self) -> None:

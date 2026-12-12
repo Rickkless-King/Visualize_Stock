@@ -10,6 +10,9 @@
 !data/
 !data/sample/
 !data/sample/*.csv
+# 为什么放行 json：us_universe.json(1万只全市场) 与 us_names_zh.json(518只中文名)
+# 是搜索/归一化的数据源；只放行 csv 会让镜像里静默缺这两份，搜索能力悄悄退化。
+!data/sample/*.json
 .git
 .venv
 .env

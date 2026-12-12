@@ -250,6 +250,11 @@
       viewStart: 0, viewEnd: 0, selectedIdx: null, selectedPin: null, hoverPos: null, hoverSlot: -1,
       dragState: null, anchorDragState: null, pinHitBoxes: [], anchorHitBoxes: [], riskHandleBoxes: [],
       messages: [], pendingAttachments: [], historyScope: 'current', activeAbort: null,
+      // 后台 Agent 任务：runId -> {threadId, seq, msg, status}；runByThread: threadId -> runId
+      // 为什么要记 seq：切标签回来时从上次收到的序号续订，而不是从头重播。
+      runs: new Map(), runByThread: new Map(),
+      // 描边入场动画：drawingId -> {t0, dur}。渲染时按进度截取线段，结束后自动清掉。
+      drawingAnim: new Map(),
       barsAbort: null, barsReqSeq: 0, drawerOpen: false, drawerMode: 'pin',
       copilotCollapsed: false, copilotWidth: Number(localStorage.getItem('vs_copilot_width') || 390),
       composerExpanded: false, isComposing: false, _plot: null,
@@ -539,6 +544,11 @@
       state.sheets.forEach(s => {
         const tab = document.createElement('div');
         tab.className = 'chrome-tab' + (s.sheet_id === state.activeSheetId ? ' active' : '');
+        // 标签状态点：让用户一眼看出哪个标签还在后台跑、哪个跑挂了
+        const _rid = state.runByThread.get(s.active_thread_id);
+        const _rec = _rid ? state.runs.get(_rid) : null;
+        if (_rec && _rec.status === 'running') tab.classList.add('tab-running');
+        else if (_rec && _rec.status === 'failed') tab.classList.add('tab-failed');
         const cleanSym = shortSym(s.symbol);
         const innerBox = document.createElement('div'); innerBox.className = 'tab-inner';
         tab.appendChild(innerBox);
@@ -588,6 +598,12 @@
       });
       const add = document.createElement('button'); add.type = 'button'; add.className = 'tab-add-btn'; add.innerHTML = ico('plus');
       add.onclick = async () => {
+        // 为什么限制 10：每个打开标签都会常驻拉分时报价，超过 10 只会拖慢全站，
+        // 而日/周/月/季图不占实时链路——关掉一个标签再开新的即可。
+        if (state.sheets.length >= 10) {
+          alert('最多同时打开 10 个标签页（每个标签都在拉实时行情）。请先关掉一个再新建。');
+          return;
+        }
         const r = await fetch('/api/workspace/sheets', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: '新标签页', symbol: '', timeframe: '1D' }) });
         if (r.ok) { const d = await r.json(); state.sheets = d.sheets || []; await activateSheet(d.sheet, d.thread); setTimeout(() => $('landingSearchInput').focus(), 40); }
       };
@@ -662,6 +678,8 @@
       state.messages = fetchedMsgs;
       if (state.activeThreadId) state.threadCache.set(state.activeThreadId, fetchedMsgs);
       renderChatStream();
+      // 切回标签：如果这个会话的任务还在后台跑，把气泡接上并继续订阅
+      resumeRunForThread(state.activeThreadId).catch(() => {});
 
       await barsPromise;
       if (myEpoch !== state.threadEpoch) return;
@@ -1816,6 +1834,17 @@
       });
     }
 
+    // 描边动画驱动：只要还有图层没画完就持续重绘，画完自动停。
+    let _drawingAnimRaf = 0;
+    function startDrawingAnimLoop() {
+      if (_drawingAnimRaf || !state.drawingAnim.size) return;
+      _drawingAnimRaf = requestAnimationFrame(() => {
+        _drawingAnimRaf = 0;
+        requestBaseRender();
+        if (state.drawingAnim.size) startDrawingAnimLoop();
+      });
+    }
+
     function renderStage03Drawings(g, { W, padL, padR, padT, priceH, volTop, plotW, bars, vStart, vEnd, xOfAbs, yOf, barW, tc }) {
       const unlocked = Number(state.unlockedStep || 3);
       const activeAi = state.aiDrawings.filter(d => Number(d.step_index || 1) <= unlocked);
@@ -1823,6 +1852,14 @@
       if (!activeAi.length && !activeUser.length && !state.anchorDragState) return;
       const hasSpot = Array.isArray(state.spotlightIds) && state.spotlightIds.length > 0;
       const isLit = id => !hasSpot || state.spotlightIds.includes(id);
+      // 描边进度：新落地的图层从 0 走到 1，老图层直接是 1（不受影响）
+      const prog = id => {
+        const a = state.drawingAnim.get(id);
+        if (!a) return 1;
+        const p = Math.min(1, (performance.now() - a.t0) / a.dur);
+        if (p >= 1) { state.drawingAnim.delete(id); return 1; }
+        return p;
+      };
       const idxOfDate = dStr => {
         const hit = state._prep.barIndexByTime.get(dStr);
         if (hit !== undefined) return hit;
@@ -1832,7 +1869,7 @@
 
       const banner = activeAi.find(d => d.type === 'context_banner');
       if (banner) {
-        g.save(); g.globalAlpha = isLit(banner.id) ? 0.94 : 0.25; g.font = '600 11px sans-serif';
+        g.save(); g.globalAlpha = (isLit(banner.id) ? 0.94 : 0.25) * prog(banner.id); g.font = '600 11px sans-serif';
         const txt = (banner.text || '').slice(0, 48), tw = Math.min(plotW * 0.6, g.measureText(txt).width + 18);
         const bx = Math.max(padL + 165, padL + (plotW - tw) / 2);
         g.fillStyle = tc.overlayBg; g.strokeStyle = isLit(banner.id) && hasSpot ? tc.cyan : tc.border;
@@ -1843,17 +1880,19 @@
         const i1 = idxOfDate(z.start_time), i2 = idxOfDate(z.end_time);
         if (i2 < vStart || i1 >= vEnd) return;
         const x1 = xOfAbs(Math.max(vStart, i1)) - barW * 0.4, x2 = xOfAbs(Math.min(vEnd - 1, i2)) + barW * 0.4;
-        const yTop = yOf(z.high_price), yBot = yOf(z.low_price), lit = isLit(z.id);
-        g.save(); g.globalAlpha = lit ? 1 : 0.16;
-        g.fillStyle = z.fill_color || 'rgba(168, 85, 247, 0.12)'; g.fillRect(x1, yTop, Math.max(8, x2 - x1), Math.max(4, yBot - yTop));
+        const yTop = yOf(z.high_price), yBot = yOf(z.low_price), lit = isLit(z.id), zp = prog(z.id);
+        g.save(); g.globalAlpha = (lit ? 1 : 0.16) * zp;
+        g.fillStyle = z.fill_color || 'rgba(168, 85, 247, 0.12)'; g.fillRect(x1, yTop, Math.max(8, x2 - x1), Math.max(4, (yBot - yTop) * zp));
         g.strokeStyle = (lit && hasSpot) ? tc.cyan : (z.border_color || 'rgba(192, 132, 252, 0.7)');
         g.setLineDash([4, 3]); g.strokeRect(x1, yTop, Math.max(8, x2 - x1), Math.max(4, yBot - yTop)); g.setLineDash([]);
         g.fillStyle = tc.text; g.font = '600 10.5px sans-serif'; g.fillText(z.label || '', x1 + 6, Math.max(padT + 12, Math.min(volTop - 8, yTop + 13)));
         g.restore();
       });
       activeAi.filter(d => d.type === 'measured_move').forEach(mm => {
-        const iStart = idxOfDate(mm.anchor_start?.time || bars[0].time), x1 = xOfAbs(Math.max(vStart, iStart)), x2 = W - padR - 4;
-        if (x2 <= x1 + 10) return;
+        const iStart = idxOfDate(mm.anchor_start?.time || bars[0].time), x1 = xOfAbs(Math.max(vStart, iStart));
+        // 描边：等距尺从破位起点向右延伸，而不是一出现就横贯全图
+        const fullX2 = W - padR - 4, x2 = x1 + (fullX2 - x1) * prog(mm.id);
+        if (fullX2 <= x1 + 10) return;
         const det = mm.levels_detail || {}, lit = isLit(mm.id);
         [['0%', det['0%'], tc.border], ['50%', det['50%'], tc.warn], ['100%', det['100%'], tc.up]].forEach(([k, pr, col]) => {
           if (pr === undefined) return;
@@ -1868,7 +1907,9 @@
       const drawTl = (tl, isPreview = false) => {
         const i1 = idxOfDate(tl.p1.time), i2 = idxOfDate(tl.p2.time); if (i1 === i2) return;
         const p1V = Number(tl.p1.price), p2V = Number(tl.p2.price), slope = (p2V - p1V) / (i2 - i1);
-        const endI = tl.extend_right ? Math.min(bars.length - 1, Math.max(i2, Math.floor(vEnd) - 1)) : i2;
+        const fullEnd = tl.extend_right ? Math.min(bars.length - 1, Math.max(i2, Math.floor(vEnd) - 1)) : i2;
+        // 描边：从起点沿斜率画到进度位置，用户能看见这一笔是怎么连出来的
+        const endI = i1 + (fullEnd - i1) * (isPreview || tl.is_user_fork ? 1 : prog(tl.id));
         const lit = isPreview || tl.is_user_fork || isLit(tl.id);
         g.save(); g.globalAlpha = lit ? 1 : 0.16; g.strokeStyle = tl.color || (tl.is_user_fork ? '#94a3b8' : '#38bdf8');
         g.lineWidth = (lit && hasSpot) ? 2.4 : 1.9;
@@ -1893,7 +1934,7 @@
       }
       activeAi.filter(d => d.type === 'arrow_mark').forEach(ar => {
         const idx = idxOfDate(ar.bar_time); if (idx < vStart || idx >= vEnd) return;
-        g.save(); g.globalAlpha = isLit(ar.id) ? 1 : 0.16; g.fillStyle = ar.color || tc.down; g.font = 'bold 11px sans-serif';
+        g.save(); g.globalAlpha = (isLit(ar.id) ? 1 : 0.16) * prog(ar.id); g.fillStyle = ar.color || tc.down; g.font = 'bold 11px sans-serif';
         g.fillText(ar.text || 'BO', xOfAbs(idx) - 18, ar.direction === 'up' ? yOf(ar.price) + 24 : yOf(ar.price) - 14); g.restore();
       });
     }
@@ -2154,7 +2195,28 @@
     function updateMsgBubbleContent(div, msg) {
       if (msg.metaText) { div._metaEl.style.display = ''; div._metaEl.textContent = msg.metaText; }
       const body = div._bodyEl;
-      if (msg.replaySteps?.length) {
+      if (msg.segments && msg.segments.length) {
+        // 段落与图层绑定：点哪一句，图上就亮哪一笔；再点一次取消。
+        // 这是「每句话都能指到图上那一笔」的落点，也是 narrated 模式的核心价值。
+        body.innerHTML = '';
+        msg.segments.forEach(seg => {
+          const d = document.createElement('div');
+          const ids = (seg.drawing_ids || []).filter(Boolean);
+          d.className = 'narration-seg' + (ids.length ? ' bound' : '');
+          d.innerHTML = formatMessageHtml(seg.text || '');
+          if (ids.length) {
+            d.title = '点击高亮这一句对应的图层';
+            d.onclick = () => {
+              const same = Array.isArray(state.spotlightIds) && state.spotlightIds.join(',') === ids.join(',');
+              state.spotlightIds = same ? null : ids.slice();
+              document.querySelectorAll('.narration-seg').forEach(x => x.classList.remove('active'));
+              if (!same) d.classList.add('active');
+              requestBaseRender();
+            };
+          }
+          body.appendChild(d);
+        });
+      } else if (msg.replaySteps?.length) {
         body.innerHTML = '';
         msg.replaySteps.forEach(st => {
           const card = document.createElement('div'); card.className = 'replay-step-card';
@@ -2172,7 +2234,28 @@
       } else {
         body.innerHTML = formatMessageHtml(msg.content || '');
       }
-      if (msg.process && msg.role !== 'user') body.appendChild(buildProcessPanel(msg.process));
+      // 画线防线说明（撤回的笔画 / 没画成的笔画）必须如实告诉用户
+      (msg.notes || []).forEach(n => {
+        const note = document.createElement('div');
+        note.className = 'msg-canvas-note';
+        note.textContent = n;
+        body.appendChild(note);
+      });
+      // 为什么加条件：像 Muse Ember 这类不返回思考链、又没调工具的模型，
+      // 点开「过程」只会看到一句「没有返回思考链」，不如干脆不显示这个入口。
+      const hasProcess = msg.process && (((msg.process.reasoning || '').trim()) || (msg.process.tools || []).filter(Boolean).length);
+      if (hasProcess && msg.role !== 'user') body.appendChild(buildProcessPanel(msg.process));
+      // 价格时点：只在有明确锚定价时出现；现价偏离超过 0.5% 才提示，避免每条都吵
+      if (msg.role !== 'user' && msg.priceAtAnswer) {
+        const cur = Number((state.liveSession || {}).last_price) || 0;
+        const drift = cur > 0 ? Math.abs(cur - msg.priceAtAnswer) / msg.priceAtAnswer : 0;
+        const stamp = document.createElement('div');
+        stamp.className = 'msg-price-stamp' + (drift > 0.005 ? ' stale' : '');
+        const day = String(msg.asOf || '').slice(0, 10);
+        stamp.textContent = `基于 ${day} 收盘 $${msg.priceAtAnswer.toFixed(2)}`
+          + (drift > 0.005 ? ` · 最新 $${cur.toFixed(2)}（已变动 ${(drift * 100).toFixed(1)}%）` : '');
+        body.appendChild(stamp);
+      }
     }
 
     // 过程面板：模型、轮次、工具调用、思考链。默认折叠，点开才看，不打扰正文。
@@ -2251,6 +2334,10 @@
         await setWorkspaceGridMode(act.layout || '2x2', '', act.panes || null); return;
       } else if (act.type === 'set_risk_plan' && act.risk_plan) {
         state.riskPlan = act.risk_plan; state.layoutMode = '1x1'; await applyGridLayoutRender();
+      } else if (act.type === 'set_ma_lines') {
+        // Agent 让画均线：直接改周期数组并重绘，与手动点「均线 MA」走同一套渲染
+        state.maPeriods = (act.periods || []).map(Number).filter(Boolean).sort((a, b) => a - b);
+        requestBaseRender(); requestGridRender();
       } else if (act.type === 'replay_layer_visibility') {
         if (act.action === 'clear') { state.aiDrawings = []; state.userForkDrawings = []; state.replaySteps = []; state.spotlightIds = null; }
         else state.showAiLayer = act.action === 'show';
@@ -2304,27 +2391,92 @@
         buf += decoder.decode(value, { stream: true });
         const frames = buf.split('\n\n'); buf = frames.pop() || '';
         for (const frame of frames) {
-          let evName = 'message', dataStr = '';
-          frame.split('\n').forEach(l => { if (l.startsWith('event:')) evName = l.slice(6).trim(); if (l.startsWith('data:')) dataStr += l.slice(5).trim(); });
+          let evName = 'message', dataStr = '', evId = null;
+          frame.split('\n').forEach(l => {
+            if (l.startsWith('event:')) evName = l.slice(6).trim();
+            else if (l.startsWith('data:')) dataStr += l.slice(5).trim();
+            else if (l.startsWith('id:')) evId = l.slice(3).trim();
+          });
+          // 记录游标：下次续订从这个 seq 之后开始，切标签/断网回来才不会重播
+          if (evId !== null && opts.runId) {
+            const rec = state.runs.get(opts.runId);
+            if (rec) rec.seq = Number(evId) + 1;
+          }
           if (!dataStr) continue;
           const payload = JSON.parse(dataStr);
-          if (evName === 'trace') {
-            aiMsg.metaText = `${payload.mode || 'desk'} · ${payload.model || ''}${payload.react_rounds ? ` · ${payload.react_rounds}轮工具` : ''}`;
-            aiMsg.process = {
-              model: payload.model,
-              mode: payload.mode,
-              rounds: payload.react_rounds,
-              tools: payload.tool_calls_executed || [],
-              reasoning: payload.reasoning || '',
-            };
+          if (evName === 'ping') continue;
+          if (evName === 'catchup') {
+            aiMsg._catchupSkipped = payload.skipped || 0;
             markDirty();
+            continue;
+          }
+          if (evName === 'run_status') {
+            const rec = opts.runId ? state.runs.get(opts.runId) : null;
+            if (rec) {
+              rec.status = payload.status;
+              if (payload.status === 'done' || payload.status === 'cancelled') state.runByThread.delete(rec.threadId);
+            }
+            if (payload.status === 'failed') {
+              aiMsg._failed = true;
+              if (payload.error) aiMsg.content += `\n\n> ⚠️ 这次没跑通：${payload.error}`;
+            }
+            renderSheetTabs();
+            markDirty();
+            continue;
+          }
+          if (evName === 'trace') {
+            if (payload.phase === 'start') {
+              // 首帧只改状态行，不重建气泡（此时正文还是空的，重建没意义）
+              aiMsg.metaText = `${payload.mode || 'desk'} · ${payload.model || ''} · 已连接，正在推理…`;
+              if (activeBubble?._metaEl) { activeBubble._metaEl.style.display = ''; activeBubble._metaEl.textContent = aiMsg.metaText; }
+            } else {
+              aiMsg.metaText = `${payload.mode || 'desk'} · ${payload.model || ''}${(payload.tool_calls_executed || []).length ? ` · ${payload.react_rounds || 1}轮工具` : ''}`;
+              aiMsg.process = {
+                model: payload.model,
+                mode: payload.mode,
+                rounds: payload.react_rounds,
+                tools: payload.tool_calls_executed || [],
+                reasoning: payload.reasoning || '',
+              };
+              // 价格时点：回答里的数字属于生成这一刻，行情在跳，要能提示过期
+              if (payload.as_of_bar_time) aiMsg.asOf = payload.as_of_bar_time;
+              if (payload.price_at_answer) aiMsg.priceAtAnswer = Number(payload.price_at_answer);
+              if (payload.draw_mode === 'narrated') aiMsg.metaText += ' · 演示模式';
+              markDirty();
+            }
+          }
+          else if (evName === 'thinking') {
+            // 思考链增量：只累加字数并改状态行，不重建气泡 DOM。
+            // 为什么：3000+ 字思考链会有几百帧，逐帧重建 innerHTML 会明显掉帧；
+            // 完整的思考链在最终 trace 里一次性渲染。
+            if (!aiMsg.process) aiMsg.process = { model: '', mode: '', rounds: 0, tools: [], reasoning: '' };
+            aiMsg.process.reasoning = (aiMsg.process.reasoning || '') + (payload.text || '');
+            aiMsg._thinkingChars = (aiMsg._thinkingChars || 0) + (payload.text || '').length;
+            aiMsg.metaText = `正在推理… 已生成 ${aiMsg._thinkingChars} 字思考`;
+            if (activeBubble?._metaEl) { activeBubble._metaEl.style.display = ''; activeBubble._metaEl.textContent = aiMsg.metaText; }
+          }
+          else if (evName === 'tool_step') {
+            aiMsg.metaText = `正在调用 ${payload.tool || '工具'}…`;
+            if (activeBubble?._metaEl) { activeBubble._metaEl.style.display = ''; activeBubble._metaEl.textContent = aiMsg.metaText; }
           }
           else if (evName === 'workspace_action') await applyWorkspaceAction(payload);
           else if (evName === 'canvas_action' && payload.primitive) {
             state.showAiLayer = true;
-            const i = state.aiDrawings.findIndex(d => d.id === payload.primitive.id);
+            const pid = payload.primitive.id;
+            const i = state.aiDrawings.findIndex(d => d.id === pid);
             if (i >= 0) state.aiDrawings[i] = payload.primitive; else state.aiDrawings.push(payload.primitive);
+            // 新落地的图层走描边入场，而不是瞬间出现
+            if (!state.drawingAnim.has(pid)) state.drawingAnim.set(pid, { t0: performance.now(), dur: 340 });
+            startDrawingAnimLoop();
             syncToolbarActiveStates(); requestBaseRender();
+          }
+          else if (evName === 'canvas_note') {
+            (aiMsg.notes = aiMsg.notes || []).push(payload.message || '');
+            markDirty();
+          }
+          else if (evName === 'narration_plan') {
+            aiMsg.segments = payload.segments || null;
+            markDirty();
           } else if (evName === 'replay_plan') {
             state.replaySteps = payload.steps || [];
             if (payload.snapshot_id) state.activeSnapshotId = payload.snapshot_id;
@@ -2360,7 +2512,9 @@
       { const se = $('chatStream'); if (se) se.scrollTop = se.scrollHeight; }
 
       try {
-        const res = await fetch('/api/agent/chat-stream', {
+        // 先建任务拿 run_id，再订阅。这样即使立刻切走，后台也继续跑，
+        // 回来按 seq 续订即可——这是「切标签不丢答案」的关键。
+        const startRes = await fetch('/api/agent/runs', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             sheet_id: state.activeSheetId, sheet_name: state.activeSheetName, thread_id: state.activeThreadId,
@@ -2370,8 +2524,40 @@
           }),
           signal: ctrl.signal,
         });
-        await consumeSseResponse(res, clean || '请解读上传附件', mediaToSend, { prepushed: true, aiMsg: preAi });
+        if (!startRes.ok) throw new Error(`创建任务失败 HTTP ${startRes.status}`);
+        const started = await startRes.json();
+        const runId = started.run_id;
+        state.runs.set(runId, { threadId: state.activeThreadId, seq: 0, msg: preAi, status: 'running' });
+        state.runByThread.set(state.activeThreadId, runId);
+        const res = await fetch(`/api/agent/runs/${encodeURIComponent(runId)}/stream?since=0`, { signal: ctrl.signal });
+        await consumeSseResponse(res, clean || '请解读上传附件', mediaToSend, { prepushed: true, aiMsg: preAi, runId });
       } catch (err) { if (err.name !== 'AbortError') console.error(err); }
+    }
+
+    // 切回某个标签时，如果它的任务还在后台跑，就把气泡接上并继续订阅。
+    async function resumeRunForThread(threadId) {
+      if (!threadId) return false;
+      const runId = state.runByThread.get(threadId);
+      if (!runId) return false;
+      const rec = state.runs.get(runId);
+      if (!rec || rec.status === 'done' || rec.status === 'failed' || rec.status === 'cancelled') return false;
+      // 已经在订阅同一个任务就不要重复 abort 重连
+      if (state._activeRunId === runId && state.activeAbort && !state.activeAbort.signal.aborted) return true;
+      state._activeRunId = runId;
+      // 告诉后端「用户正看着这个」，若还在排队就提到队首
+      fetch(`/api/agent/runs/${encodeURIComponent(runId)}/focus`, { method: 'POST' }).catch(() => {});
+      // 气泡不在当前消息列表里就补回去（切走期间它被换了）
+      if (!state.messages.includes(rec.msg)) {
+        state.messages.push(rec.msg);
+        renderChatStream();
+      }
+      if (state.activeAbort) state.activeAbort.abort();
+      const ctrl = new AbortController(); state.activeAbort = ctrl;
+      try {
+        const res = await fetch(`/api/agent/runs/${encodeURIComponent(runId)}/stream?since=${rec.seq || 0}`, { signal: ctrl.signal });
+        await consumeSseResponse(res, '', [], { prepushed: true, aiMsg: rec.msg, runId });
+      } catch (err) { if (err.name !== 'AbortError') console.error(err); }
+      return true;
     }
 
     async function streamPinExplanation(pin) {

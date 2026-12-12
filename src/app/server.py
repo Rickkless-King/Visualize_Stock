@@ -21,10 +21,11 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 import httpx
 from pydantic import BaseModel
+from app.locale import i18n_version, read_index, render_index, resolve_lang
 from app.public_guard import install_public_guard, with_public_request_config
 
 from agent.catalyst_curator import (
@@ -32,6 +33,7 @@ from agent.catalyst_curator import (
     refresh_symbol_catalysts,
 )
 from agent.orchestrator import (
+    is_narrated_intent,
     is_structure_replay_intent,
     stream_desk_copilot,
     stream_price_action_replay,
@@ -77,8 +79,9 @@ from storage.bars_store import (
     save_daily_bars,
 )
 from storage.cloud_workspace import guest_storage
+from storage.run_store import RunRegistry
 from storage.secret_vault import (
-    PROVIDER_PRESETS,
+    available_presets,
     load_llm_config,
     save_llm_config,
 )
@@ -135,6 +138,15 @@ load_llm_config = with_public_request_config(load_llm_config)
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 STATIC_INDEX = STATIC_DIR / "index.html"
 
+# 为什么是模块级单例：Run 的生命周期必须长于单次 HTTP 请求，
+# 否则客户端一断（切标签/刷新）后台线程就跟着没了。
+# 并发 2 是「可见优先」的物理上限：再多会互相抢免费池，反而全体变慢。
+RUN_REGISTRY = RunRegistry(
+    max_concurrency=2,
+    max_runs=40,
+    journal_dir=DEFAULT_DB_PATH.parent / "agent_runs",
+)
+
 
 class LLMConfigRequest(BaseModel):
     provider: str = "deepseek"
@@ -148,6 +160,7 @@ class PinExplainRequest(BaseModel):
     pin: dict[str, Any]
     sheet_id: str = ""
     thread_id: str = ""
+    lang: str = "zh"
 
 
 class SheetSaveRequest(BaseModel):
@@ -180,6 +193,7 @@ class ChatFollowupRequest(BaseModel):
     selected_pin: dict[str, Any] | None = None
     workspace_context: dict[str, Any] | None = None
     action_deltas: list[dict[str, Any]] = []
+    lang: str = "zh"
 
 
 class ThreadPruneRequest(BaseModel):
@@ -206,6 +220,7 @@ class StructureReplayRequest(BaseModel):
     thread_id: str = ""
     message: str = "把近三个月走势分三步边讲边画给我"
     lookback: int = 68
+    lang: str = "zh"
 
 
 class TrendlineForkRequest(BaseModel):
@@ -357,8 +372,20 @@ def create_app(
         return {"ticks": data, "stats": hub.stats()}
 
     @app.get("/", include_in_schema=False)
-    def serve_index() -> FileResponse:
-        return FileResponse(STATIC_INDEX)
+    def serve_index(request: Request) -> HTMLResponse:
+        """按访客地区返回中文或英文界面；原始 index.html 保持字节不变。"""
+        lang, cookie_value = resolve_lang(request)
+        body = render_index(read_index(STATIC_INDEX), lang, i18n_version(STATIC_DIR))
+        response = HTMLResponse(body, headers={"Content-Language": lang})
+        if cookie_value:
+            response.set_cookie(
+                "site_lang",
+                cookie_value,
+                max_age=60 * 60 * 24 * 365,
+                samesite="lax",
+                httponly=False,
+            )
+        return response
 
     @app.post("/api/sync/{symbol}")
     def sync_symbol(symbol: str, force: bool = Query(default=False)) -> dict[str, Any]:
@@ -610,7 +637,9 @@ def create_app(
     def get_llm_config() -> dict[str, Any]:
         """供网页右上角『🔑 连接中心』读取当前掩码状态与预设列表（绝不返回明文 Key）."""
         cfg = load_llm_config(active_db, include_raw_key=False)
-        return {"config": cfg, "presets": PROVIDER_PRESETS}
+        # 用 available_presets 而不是原始表：Muse Ember 免费期结束后，
+        # 下拉框里的这一项会自动消失，不需要再部署一次。
+        return {"config": cfg, "presets": available_presets()}
 
     @app.post("/api/llm/config")
     def update_llm_config(req: LLMConfigRequest) -> dict[str, Any]:
@@ -718,14 +747,16 @@ def create_app(
         return {**res, "sheets": ensure_default_sheets(active_db)}
 
     @app.post("/api/agent/pin-stream")
-    def explain_pin_stream(req: PinExplainRequest) -> StreamingResponse:
+    def explain_pin_stream(req: PinExplainRequest, request: Request) -> StreamingResponse:
         """点击左图任意图钉或未来催化时触发，SSE 流式推送并自动存入当前工作表的隔离会话."""
+        req.lang = resolve_lang(request)[0]
         llm_cfg = load_llm_config(active_db, include_raw_key=True)
         event_iter = stream_pin_attribution(
             req.pin,
             llm_cfg,
             session_id=req.thread_id,
             transport=llm_transport,
+            lang=req.lang,
         )
 
         # 提前拉取第 1 帧 trace：若 Step 2.4 尚未填写，能直接返回清晰可读的错误提示
@@ -796,6 +827,7 @@ def create_app(
         sheet_id: str,
         thread_id: str,
         lookback: int = 68,
+        lang: str = "zh",
     ) -> StreamingResponse:
         llm_cfg = load_llm_config(active_db, include_raw_key=True)
         event_iter = stream_price_action_replay(
@@ -809,6 +841,7 @@ def create_app(
             thread_id=thread_id,
             lookback=lookback,
             transport=llm_transport,
+            lang=lang,
         )
         try:
             first_packet = next(event_iter)
@@ -873,8 +906,9 @@ def create_app(
 
     @app.post("/api/agent/replay-stream")
     @app.post("/api/chat/stream")
-    def api_agent_replay_stream(req: StructureReplayRequest) -> StreamingResponse:
+    def api_agent_replay_stream(req: StructureReplayRequest, request: Request) -> StreamingResponse:
         """Stage 03 · Step 3.2：Agent 2.0 多轮 ReAct + 5 把几何画笔『边说边画』SSE 接口."""
+        req.lang = resolve_lang(request)[0]
         norm_sym, bars = _load_resampled_bars(req.symbol, req.timeframe)
         return _build_replay_streaming_response(
             norm_sym=norm_sym,
@@ -884,6 +918,7 @@ def create_app(
             sheet_id=req.sheet_id,
             thread_id=req.thread_id,
             lookback=req.lookback,
+            lang=req.lang,
         )
 
     @app.post("/api/canvas/fork-trendline")
@@ -986,22 +1021,53 @@ def create_app(
             raise HTTPException(status_code=404, detail="未找到该时间胶囊快照")
         return {"snapshot": snap}
 
-    @app.post("/api/agent/chat-stream")
-    def followup_chat_stream(req: ChatFollowupRequest) -> StreamingResponse:
-        """统一工作台智能体对话接口：自动注入画布语义状态包、8 把工作台工具 ReAct 决策与严格会话隔离."""
+    def _prepare_desk_run(
+        req: ChatFollowupRequest, *, persist_user: bool = True
+    ) -> tuple[Iterator[dict[str, Any]], dict[str, Any], str]:
+        """解析请求并组装事件迭代器，供 run 后台线程或旧 SSE 接口共用."""
         norm_sym, _ = normalize_symbol(req.symbol)
         _, bars = _load_resampled_bars(norm_sym, req.timeframe)
+        llm_cfg = load_llm_config(active_db, include_raw_key=True)
+        model_name = str(llm_cfg.get("model") or "")
 
-        # 兼容 Stage 03 纯结构复盘专用测试路径（无附件、无拖线差量、且显式命中结构复盘关键词）
-        if not req.attachments and not req.action_deltas and is_structure_replay_intent(req.message):
-            return _build_replay_streaming_response(
-                norm_sym=norm_sym,
-                tf=req.timeframe,
+        anchor: dict[str, Any] = {
+            "symbol": norm_sym,
+            "timeframe": req.timeframe,
+            "bar_time": req.selected_pin.get("bar_time", "") if req.selected_pin else (bars[-1]["time"] if bars else ""),
+            "pin_id": req.selected_pin.get("id", "") if req.selected_pin else "",
+        }
+
+        # 兼容 Stage 03 纯结构复盘专用路径（无附件、无拖线差量、且显式命中结构复盘关键词）。
+        # 但「边说边画」这类演示请求必须走 desk 路径：只有它带流式增量与逐笔节奏，
+        # 旧 replay 路径是整轮跑完才发事件，做不到边说边画。
+        if (
+            not req.attachments
+            and not req.action_deltas
+            and is_structure_replay_intent(req.message)
+            and not is_narrated_intent(req.message)
+        ):
+            if persist_user:
+                append_thread_message(
+                    active_db,
+                    req.thread_id,
+                    role="user",
+                    content=req.message.strip() or f"把 {norm_sym} 近三个月走势分三步边讲边画给我",
+                    anchor=anchor,
+                    suggested_title=f"🎨 {norm_sym.replace('US:', '')} 走势结构边说边画",
+                )
+            replay_iter = stream_price_action_replay(
+                db_path=active_db,
+                symbol=norm_sym,
+                timeframe=req.timeframe,
                 bars=bars,
                 user_query=req.message,
+                llm_cfg=llm_cfg,
                 sheet_id=req.sheet_id,
                 thread_id=req.thread_id,
+                transport=llm_transport,
+                lang=req.lang,
             )
+            return replay_iter, anchor, model_name
 
         isolated_hist, bridged = build_isolated_context_messages(
             active_db,
@@ -1019,23 +1085,18 @@ def create_app(
             except Exception:
                 continue
 
-        anchor = {
-            "symbol": norm_sym,
-            "timeframe": req.timeframe,
-            "bar_time": req.selected_pin.get("bar_time", "") if req.selected_pin else (bars[-1]["time"] if bars else ""),
-            "pin_id": req.selected_pin.get("id", "") if req.selected_pin else "",
-        }
         att_names = [str(a.get("name") or "附件") for a in req.attachments if a.get("data_url")]
         att_prefix = f"[附件: {', '.join(att_names)}] " if att_names else ""
         persisted_msg = f"{att_prefix}{req.message}".strip() or "[上传多模态附件]"
-        append_thread_message(
-            active_db,
-            req.thread_id,
-            role="user",
-            content=persisted_msg,
-            anchor=anchor,
-            suggested_title=(req.message.strip() or f"附件解读: {att_names[0]}" if att_names else "新对话")[:22],
-        )
+        if persist_user:
+            append_thread_message(
+                active_db,
+                req.thread_id,
+                role="user",
+                content=persisted_msg,
+                anchor=anchor,
+                suggested_title=(req.message.strip() or f"附件解读: {att_names[0]}" if att_names else "新对话")[:22],
+            )
 
         def _overlay_summarizer(ov_syms: list[str]) -> list[dict[str, Any]]:
             ov_sub_map: dict[str, list[dict[str, Any]]] = {}
@@ -1058,7 +1119,6 @@ def create_app(
                 for ov in aligned.get("overlays", [])
             ]
 
-        llm_cfg = load_llm_config(active_db, include_raw_key=True)
         event_iter = stream_desk_copilot(
             db_path=active_db,
             symbol=norm_sym,
@@ -1079,41 +1139,139 @@ def create_app(
             thread_id=req.thread_id,
             overlay_summarizer=_overlay_summarizer,
             transport=llm_transport,
+            lang=req.lang,
         )
+        return event_iter, anchor, model_name
 
-        def _sse_generator() -> Iterator[str]:
+    def _make_run_factory(
+        event_iter: Iterator[dict[str, Any]], anchor: dict[str, Any], thread_id: str
+    ):
+        """把事件流包成「边产出边收集」的工厂，保证被取消时也把已生成内容存盘."""
+
+        def _factory() -> Iterator[dict[str, Any]]:
             collected: list[str] = []
             saved_drawings: list[dict[str, Any]] = []
             reply_anchor: dict[str, Any] = dict(anchor)
-            for packet in event_iter:
-                if packet["event"] == "canvas_action" and packet["data"].get("primitive"):
-                    saved_drawings.append(packet["data"]["primitive"])
-                elif packet["event"] == "trace":
-                    # 把「过程」一并存进消息 anchor：切走标签再切回来时还能展开看，
-                    # 否则重新加载历史只剩一段结论，用户会以为调用过程丢了。
-                    reply_anchor["process"] = {
-                        "model": packet["data"].get("model"),
-                        "mode": packet["data"].get("mode"),
-                        "rounds": packet["data"].get("react_rounds"),
-                        "tools": packet["data"].get("tool_calls_executed") or [],
-                        "reasoning": packet["data"].get("reasoning") or "",
-                    }
-                elif packet["event"] == "replay_plan":
-                    reply_anchor["replay_steps"] = packet["data"].get("steps", [])
-                    reply_anchor["snapshot_id"] = packet["data"].get("snapshot_id", "")
-                elif packet["event"] == "token":
-                    collected.append(packet["data"].get("text", ""))
-                yield format_sse_event(packet["event"], packet["data"])
-            if saved_drawings:
-                reply_anchor["aiDrawings"] = saved_drawings
-            if collected:
-                append_thread_message(
-                    active_db,
-                    req.thread_id,
-                    role="assistant",
-                    content="".join(collected),
-                    anchor=reply_anchor,
+            try:
+                for packet in event_iter:
+                    ev = packet.get("event")
+                    data = packet.get("data") or {}
+                    if ev == "canvas_action" and data.get("primitive"):
+                        saved_drawings.append(data["primitive"])
+                    elif ev == "trace":
+                        # 把「过程」一并存进消息 anchor：切走标签再切回来时还能展开看
+                        reply_anchor["process"] = {
+                            "model": data.get("model"),
+                            "mode": data.get("mode"),
+                            "rounds": data.get("react_rounds"),
+                            "tools": data.get("tool_calls_executed") or [],
+                            "reasoning": data.get("reasoning") or "",
+                        }
+                        if data.get("as_of_bar_time"):
+                            reply_anchor["as_of_bar_time"] = data.get("as_of_bar_time")
+                        if data.get("price_at_answer"):
+                            reply_anchor["price_at_answer"] = data.get("price_at_answer")
+                    elif ev == "replay_plan":
+                        reply_anchor["replay_steps"] = data.get("steps", [])
+                        reply_anchor["snapshot_id"] = data.get("snapshot_id", "")
+                    elif ev == "token":
+                        collected.append(str(data.get("text") or ""))
+                    yield packet
+            finally:
+                # 为什么放 finally：客户端断流 / 用户点停止时也要保住已生成内容
+                if saved_drawings:
+                    reply_anchor["aiDrawings"] = saved_drawings
+                if collected and thread_id:
+                    append_thread_message(
+                        active_db,
+                        thread_id,
+                        role="assistant",
+                        content="".join(collected),
+                        anchor=reply_anchor,
+                    )
+
+        return _factory
+
+    @app.post("/api/agent/runs")
+    def api_start_run(req: ChatFollowupRequest, request: Request) -> dict[str, Any]:
+        """创建一次后台 Agent 执行：立即返回 run_id，前端再用 /stream 订阅."""
+        req.lang = resolve_lang(request)[0]
+        event_iter, anchor, model_name = _prepare_desk_run(req)
+        run = RUN_REGISTRY.start(
+            thread_id=req.thread_id,
+            sheet_id=req.sheet_id,
+            symbol=req.symbol,
+            timeframe=req.timeframe,
+            model=model_name,
+            factory=_make_run_factory(event_iter, anchor, req.thread_id),
+            meta={"request": req},
+        )
+        return {"run_id": run.run_id, "status": run.status, "model": model_name}
+
+    @app.get("/api/agent/runs/{run_id}")
+    def api_run_status(run_id: str) -> dict[str, Any]:
+        st = RUN_REGISTRY.get(run_id)
+        if st is None:
+            raise HTTPException(status_code=404, detail="任务不存在或已过期")
+        return st.public_view()
+
+    @app.get("/api/agent/runs/{run_id}/stream")
+    def api_run_stream(run_id: str, since: int = Query(default=0, ge=0)) -> StreamingResponse:
+        """按 seq 订阅任务输出；断线重连时把 since 传成上次收到的序号即可接上."""
+        if RUN_REGISTRY.get(run_id) is None:
+            raise HTTPException(status_code=404, detail="任务不存在或已过期")
+
+        def _gen() -> Iterator[str]:
+            for ev in RUN_REGISTRY.stream(run_id, since=since):
+                yield format_sse_event(
+                    str(ev.get("event") or "message"), ev.get("data") or {}, event_id=ev.get("seq")
                 )
+
+        return StreamingResponse(
+            _gen(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    @app.post("/api/agent/runs/{run_id}/cancel")
+    def api_run_cancel(run_id: str) -> dict[str, Any]:
+        ok = RUN_REGISTRY.cancel(run_id)
+        return {"ok": ok}
+
+    @app.post("/api/agent/runs/{run_id}/focus")
+    def api_run_focus(run_id: str) -> dict[str, Any]:
+        """用户切到了这个标签：若还在排队就提到队首，保证「正在看的那个最快」."""
+        return {"ok": RUN_REGISTRY.focus(run_id)}
+
+    @app.post("/api/agent/runs/{run_id}/retry")
+    def api_run_retry(run_id: str) -> dict[str, Any]:
+        """失败重试：复用原请求参数重新起一个 run，不重复写用户消息."""
+        st = RUN_REGISTRY.get(run_id)
+        req = (st.meta.get("request") if st is not None else None)
+        if not isinstance(req, ChatFollowupRequest):
+            raise HTTPException(status_code=404, detail="原始请求已过期，请重新提问")
+        event_iter, anchor, model_name = _prepare_desk_run(req, persist_user=False)
+        new_run = RUN_REGISTRY.start(
+            thread_id=req.thread_id,
+            sheet_id=req.sheet_id,
+            symbol=req.symbol,
+            timeframe=req.timeframe,
+            model=model_name,
+            factory=_make_run_factory(event_iter, anchor, req.thread_id),
+            meta={"request": req},
+        )
+        return {"run_id": new_run.run_id, "status": new_run.status, "model": model_name}
+
+    @app.post("/api/agent/chat-stream")
+    def followup_chat_stream(req: ChatFollowupRequest, request: Request) -> StreamingResponse:
+        """兼容旧客户端的直连 SSE；内部与 run 共用同一套收集与存盘逻辑."""
+        req.lang = resolve_lang(request)[0]
+        event_iter, anchor, _ = _prepare_desk_run(req)
+        factory = _make_run_factory(event_iter, anchor, req.thread_id)
+
+        def _sse_generator() -> Iterator[str]:
+            for packet in factory():
+                yield format_sse_event(packet["event"], packet["data"])
 
         return StreamingResponse(
             _sse_generator(),

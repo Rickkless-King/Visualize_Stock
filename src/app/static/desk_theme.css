@@ -377,6 +377,19 @@ table.audit-tbl th { color: var(--text-muted); font-weight: 600; }
 .msg-process-label { font-size: 10.5px; color: var(--text-muted); margin-bottom: 3px; }
 .msg-process-line { font-size: 11.5px; color: var(--text-secondary); line-height: 1.6; }
 .msg-process-reason { font-size: 11.5px; color: var(--text-secondary); line-height: 1.65; white-space: pre-wrap; max-height: 240px; overflow: auto; }
+/* 标签状态点：后台在跑 = 底部呼吸条，跑挂 = 红条。不改布局，只用内阴影 */
+.chrome-tab.tab-running { box-shadow: inset 0 -2px 0 var(--accent-text); }
+.chrome-tab.tab-failed { box-shadow: inset 0 -2px 0 #d9534f; }
+/* 段落与图层绑定：能点的那一句有轻微底色，点中后左侧亮条，与图上聚光灯同步 */
+.narration-seg { padding: 3px 6px; margin: 2px -6px; border-radius: 4px; border-left: 2px solid transparent; }
+.narration-seg.bound { cursor: pointer; }
+.narration-seg.bound:hover { background: rgba(148, 163, 184, .12); }
+.narration-seg.active { background: rgba(148, 163, 184, .16); border-left-color: var(--accent-text); }
+/* 画线防线的如实说明：撤回的笔画 / 没画成的笔画 */
+.msg-canvas-note { margin-top: 4px; font-size: 10.5px; color: var(--warn-text, #d08a2a); }
+/* 价格时点：默认很轻，只在现价偏离超过 0.5% 时变醒目，避免每条回答都在喊 */
+.msg-price-stamp { margin-top: 6px; font-size: 10.5px; color: var(--text-muted); opacity: .85; }
+.msg-price-stamp.stale { color: var(--warn-text, #d08a2a); opacity: 1; }
 
 .msg code { font-family: ui-monospace, Consolas, monospace; font-size: 11.5px; background: var(--bg-ground); padding: 1px 4px; border-radius: 4px; }
 .chat-url-link {
